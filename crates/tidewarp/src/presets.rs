@@ -40,23 +40,21 @@ pub const ALL: &[BuiltinPreset] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ComfortMode, Config, Engine, Transition};
+    use crate::{Config, Engine, Transition};
 
     const W: usize = 96;
     const H: usize = 54;
 
-    /// Renders three seconds and returns the last image and the lowest motion scale seen.
-    fn run(preset: &BuiltinPreset, loud: bool, comfort: ComfortMode) -> (Vec<u8>, f64) {
+    /// Renders three seconds and returns the last image.
+    fn run(preset: &BuiltinPreset, loud: bool) -> Vec<u8> {
         let mut engine = Engine::new(Config {
             width: W as u32,
             height: H as u32,
-            comfort,
             ..Config::default()
         });
         let id = engine.load_preset(preset.text).unwrap();
         engine.switch_to(id, Transition::Cut).unwrap();
         let mut rgba = vec![0u8; W * H * 4];
-        let mut lowest = 1.0f64;
         let mut clock = 0usize;
         for frame in 0..90 {
             let pcm: Vec<f32> = (clock..clock + 1470)
@@ -75,12 +73,11 @@ mod tests {
                 .collect();
             clock += 1470;
             engine.push_pcm(&pcm, 2, 44_100);
-            let info = engine
+            engine
                 .render_into(f64::from(frame) / 30.0, &mut rgba, W * 4)
                 .unwrap();
-            lowest = lowest.min(info.motion_scale);
         }
-        (rgba, lowest)
+        rgba
     }
 
     fn brightness(rgba: &[u8]) -> f64 {
@@ -101,7 +98,7 @@ mod tests {
     #[test]
     fn every_preset_draws_a_visible_image_with_music() {
         for preset in ALL {
-            let (rgba, _) = run(preset, true, ComfortMode::Standard);
+            let rgba = run(preset, true);
             let level = brightness(&rgba);
             assert!(level > 0.01, "{} is too dark: {level}", preset.name);
         }
@@ -110,23 +107,11 @@ mod tests {
     #[test]
     fn every_preset_reacts_to_music() {
         for preset in ALL {
-            let (loud, _) = run(preset, true, ComfortMode::Standard);
-            let (quiet, _) = run(preset, false, ComfortMode::Standard);
+            let loud = run(preset, true);
+            let quiet = run(preset, false);
             assert_ne!(
                 loud, quiet,
                 "{} looks the same with and without music",
-                preset.name
-            );
-        }
-    }
-
-    #[test]
-    fn every_preset_is_calm_enough_for_calm_mode() {
-        for preset in ALL {
-            let (_, lowest) = run(preset, true, ComfortMode::Calm);
-            assert!(
-                lowest > 0.8,
-                "{} needs its motion scaled to {lowest}",
                 preset.name
             );
         }

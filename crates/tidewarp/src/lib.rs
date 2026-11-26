@@ -10,7 +10,7 @@
 //! let mut engine = Engine::new(Config {
 //!     width: 64,
 //!     height: 36,
-//!     comfort: ComfortMode::Calm,
+//!     comfort: ComfortMode::Photosensitive,
 //!     ..Config::default()
 //! });
 //! let id = engine.load_preset(presets::ALL[0].text)?;

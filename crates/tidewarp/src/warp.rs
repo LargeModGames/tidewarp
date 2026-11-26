@@ -89,17 +89,6 @@ impl Mesh {
         }
     }
 
-    /// Moves every source point toward its own position; 1 keeps the motion, 0 removes it.
-    pub(crate) fn scale_motion(&mut self, factor: f64) {
-        for row in 0..=self.rows {
-            for col in 0..=self.cols {
-                let p = self.position(col, row);
-                let s = &mut self.source[row * (self.cols + 1) + col];
-                *s = [p[0] + (s[0] - p[0]) * factor, p[1] + (s[1] - p[1]) * factor];
-            }
-        }
-    }
-
     /// The source point of any screen position, interpolated from the grid.
     pub(crate) fn source_at(&self, x: f64, y: f64) -> [f64; 2] {
         let gx = (x.clamp(0.0, 1.0) * self.cols as f64).min(self.cols as f64 - 1e-9);
@@ -112,17 +101,6 @@ impl Mesh {
             let top = a[k] + (b[k] - a[k]) * tx;
             let bottom = c[k] + (d[k] - c[k]) * tx;
             top + (bottom - top) * ty
-        })
-    }
-
-    /// Each point's motion this step, in screen units: position minus source.
-    pub(crate) fn displacements(&self) -> impl Iterator<Item = [f64; 2]> + '_ {
-        (0..=self.rows).flat_map(move |row| {
-            (0..=self.cols).map(move |col| {
-                let p = self.position(col, row);
-                let s = self.source(col, row);
-                [p[0] - s[0], p[1] - s[1]]
-            })
         })
     }
 
@@ -359,34 +337,6 @@ mod tests {
         let mut out = Canvas::new(2, 2);
         Mesh::new(2, 2).apply(&previous, &mut out, 0.5, false);
         assert!(out.pixels().iter().all(|p| (p[0] - 0.5).abs() < 1e-6));
-    }
-
-    #[test]
-    fn scale_motion_zero_removes_all_motion() {
-        let preset = Preset::parse("zoom=1.2\nrot=0.5\n").unwrap();
-        let mut code = PresetCode::compile(&preset).unwrap();
-        let mut shared = Shared::new(1);
-        let inputs = Inputs {
-            time: 0.0,
-            fps: 30.0,
-            frame: 0.0,
-            progress: 0.0,
-            levels: Default::default(),
-            mesh_x: 4.0,
-            mesh_y: 4.0,
-            pixels_x: 64.0,
-            pixels_y: 64.0,
-        };
-        code.init(&inputs, &mut shared);
-        code.run_frame(&inputs, &mut shared);
-        let mut mesh = Mesh::new(4, 4);
-        mesh.compute(&mut code, &mut shared, CLOCK, [1.0, 1.0]);
-        assert!(mesh.displacements().any(|d| d[0].abs() > 1e-6));
-        mesh.scale_motion(0.0);
-        assert!(
-            mesh.displacements()
-                .all(|d| d[0].abs() < 1e-12 && d[1].abs() < 1e-12)
-        );
     }
 
     #[test]

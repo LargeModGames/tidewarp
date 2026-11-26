@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! cargo run --release --example terminal
-//! cargo run --release --example terminal -- --calm --size 120x40
+//! cargo run --release --example terminal -- --photosensitive --size 120x40
 //! ffmpeg -re -i song.mp3 -f f32le -ac 2 -ar 44100 - | cargo run --release --example terminal -- --stdin
 //! ```
 //!
@@ -29,14 +29,13 @@ fn options() -> Options {
     let mut options = Options {
         cols: 80,
         rows: 23,
-        comfort: ComfortMode::Standard,
+        comfort: ComfortMode::Off,
         stdin: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--calm" => options.comfort = ComfortMode::Calm,
-            "--off" => options.comfort = ComfortMode::Off,
+            "--photosensitive" => options.comfort = ComfortMode::Photosensitive,
             "--stdin" => options.stdin = true,
             "--size" => {
                 let size = args.next().unwrap_or_default();
@@ -168,10 +167,9 @@ fn main() {
             frame_text.push_str("\x1b[0m\r\n");
         }
         frame_text.push_str(&format!(
-            "\x1b[0m {} | {:?} | motion {:.2}{}   \x1b[K",
+            "\x1b[0m {} | {:?}{}   \x1b[K",
             presets::ALL[current].name,
             options.comfort,
-            info.motion_scale,
             if info.flash_limited {
                 " | flash limited"
             } else {

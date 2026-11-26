@@ -2,7 +2,7 @@
 //!
 //! Usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH]
 //!     [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE]
-//!     [--comfort off|standard|calm]
+//!     [--comfort off|photosensitive]
 //!
 //! The presets are spread evenly over the sorted folder, so a run shows a sample of
 //! the whole collection. A legend with the name of each cell goes to stdout.
@@ -60,8 +60,7 @@ fn parse_args() -> Option<Args> {
             "--comfort" => {
                 args.comfort = match value.as_str() {
                     "off" => ComfortMode::Off,
-                    "standard" => ComfortMode::Standard,
-                    "calm" => ComfortMode::Calm,
+                    "photosensitive" => ComfortMode::Photosensitive,
                     _ => return None,
                 }
             }
@@ -124,7 +123,7 @@ fn music(step: usize, rate: u32) -> Vec<f32> {
 fn main() {
     let Some(args) = parse_args() else {
         eprintln!(
-            "usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH] [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE] [--comfort off|standard|calm]"
+            "usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH] [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE] [--comfort off|photosensitive]"
         );
         std::process::exit(2);
     };
