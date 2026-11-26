@@ -30,7 +30,8 @@ fn parse_args() -> Option<Args> {
         count: 24,
         cols: 6,
         cell: (320, 180),
-        seconds: 6.0,
+        // Just after a beat, so the frame shows the presets reacting.
+        seconds: 6.1,
         skip: 0,
     };
     while let Some(flag) = it.next() {
@@ -67,7 +68,8 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Stereo samples for one step: a kick on each beat at 120 bpm, a bass line and a hi-hat.
+/// Stereo samples for one step: a kick on each beat at 120 bpm over a steady bass line
+/// and chord, and a hi-hat. The bed keeps the levels near their average between beats.
 fn music(step: usize, rate: u32) -> Vec<f32> {
     let frames = (f64::from(rate) * STEP_SECONDS) as usize;
     let start = step * frames;
@@ -77,14 +79,19 @@ fn music(step: usize, rate: u32) -> Vec<f32> {
             let t = (start + i) as f32 / rate as f32;
             let beat = (t * 2.0).fract();
             let kick = (beat * -18.0).exp() * (t * 55.0 * std::f32::consts::TAU).sin();
-            let bass = 0.3 * (t * 110.0 * std::f32::consts::TAU).sin() * (1.0 - beat);
+            let bass = 0.25 * (t * 110.0 * std::f32::consts::TAU).sin();
+            let chord = 0.08
+                * [440.0, 554.4, 659.3]
+                    .iter()
+                    .map(|f| (t * f * std::f32::consts::TAU).sin())
+                    .sum::<f32>();
             noise ^= noise << 13;
             noise ^= noise >> 17;
             noise ^= noise << 5;
             let hat = ((noise as f32 / u32::MAX as f32) - 0.5)
                 * 0.3
                 * ((beat * 4.0).fract() * -30.0).exp();
-            let s = (kick * 0.8 + bass + hat).clamp(-1.0, 1.0);
+            let s = (kick * 0.8 + bass + chord + hat).clamp(-1.0, 1.0);
             [s, s]
         })
         .collect()
