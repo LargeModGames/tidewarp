@@ -266,8 +266,12 @@ impl Instance {
             time: inputs.time,
             aspect: w / h,
         };
-        draw_builtin(&mut self.draw, &self.params, &t.settings, &wave_input);
+        // Shapes first, then the custom waves and the built-in wave on top, as MilkDrop draws them.
         let q = *t.code.frame_q();
+        let mut pixels = SHAPE_PIXELS_PER_AREA * (w * h) as u64;
+        for shape in t.shapes.iter_mut().flatten() {
+            shape.draw(&mut self.draw, inputs, &q, shared, &mut pixels);
+        }
         let data = WaveData {
             left: input.left,
             right: input.right,
@@ -276,10 +280,7 @@ impl Instance {
         for wave in t.waves.iter_mut().flatten() {
             wave.draw(&mut self.draw, inputs, &q, &data, shared);
         }
-        let mut pixels = SHAPE_PIXELS_PER_AREA * (w * h) as u64;
-        for shape in t.shapes.iter_mut().flatten() {
-            shape.draw(&mut self.draw, inputs, &q, shared, &mut pixels);
-        }
+        draw_builtin(&mut self.draw, &self.params, &t.settings, &wave_input);
         motion_vectors(&mut self.draw, &self.params, &self.mesh);
         borders(&mut self.draw, &self.params);
 

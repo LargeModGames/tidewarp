@@ -184,7 +184,8 @@ fn draw_shape(list: &mut DrawList, v: &[f64; 22], pixels: &mut u64) {
     border_paint.alpha *= list.line_weight();
     let (width, height) = (list.width() as f32, list.height() as f32);
     let center = list.to_pixels(get(S::X), get(S::Y));
-    let radius = (get(S::Rad) as f32).max(0.0) * width.min(height);
+    // `rad = 1` reaches half of the shorter side, as in MilkDrop.
+    let radius = (get(S::Rad) as f32).max(0.0) * width.min(height) * 0.5;
     if !(center[0].is_finite() && center[1].is_finite() && radius.is_finite()) {
         return;
     }
@@ -295,7 +296,7 @@ mod tests {
     #[test]
     fn a_filled_shape_blends_center_to_rim_color() {
         let mut s = shape(
-            "shapecode_0_sides=40\nshapecode_0_rad=0.4\nshapecode_0_r=1\nshapecode_0_g=0\nshapecode_0_b=0\n\
+            "shapecode_0_sides=40\nshapecode_0_rad=0.8\nshapecode_0_r=1\nshapecode_0_g=0\nshapecode_0_b=0\n\
              shapecode_0_a=1\nshapecode_0_r2=0\nshapecode_0_g2=0\nshapecode_0_b2=1\nshapecode_0_a2=1\nshapecode_0_border_a=0\n",
         );
         let canvas = draw(&mut s, &Canvas::new(100, 100));
