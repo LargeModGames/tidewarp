@@ -8,6 +8,7 @@
 // most of their items are unused.
 #![allow(dead_code)]
 
+mod eel;
 mod preset;
 
 pub use preset::ParseError;
