@@ -402,6 +402,21 @@ mod tests {
     }
 
     #[test]
+    fn a_huge_sep_reads_the_last_sample() {
+        let mut wave = wave("wavecode_0_sep=1e300\nwavecode_0_smoothing=0\n");
+        let (samples, spectrum) = data();
+        let data = WaveData {
+            left: &samples,
+            right: &samples,
+            spectrum: &spectrum,
+        };
+        let mut canvas = Canvas::new(32, 32);
+        let mut shared = Shared::new(1);
+        wave.draw(&mut canvas, &inputs(), &[0.0; Q_COUNT], &data, &mut shared);
+        assert!(lit(&canvas) > 0);
+    }
+
+    #[test]
     fn too_few_samples_draw_nothing() {
         let mut wave = wave("wave_0_per_frame1=samples = 1;\n");
         let (samples, spectrum) = data();
