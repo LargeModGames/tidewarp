@@ -225,10 +225,13 @@ impl WaveRuntime {
             } else {
                 source.len()
             };
-            let index = (i * span / count + offset).min(source.len() - 1);
+            let index = (i * span / count)
+                .saturating_add(offset)
+                .min(source.len() - 1);
             f64::from(source[index])
         };
-        let sep = s.sep.max(0.0) as usize;
+        // Any `sep` at least as long as the data reads its last sample.
+        let sep = s.sep.clamp(0.0, MAX_SAMPLES as f64 * 4.0) as usize;
         let (first, second) = if s.spectrum {
             (data.spectrum, data.spectrum)
         } else {

@@ -64,6 +64,9 @@ pub(crate) struct Audio {
     att: [f64; 3],
     started: bool,
     levels: Levels,
+    /// Samples of an unfinished frame from the last push, and that push's channel count.
+    pending: Vec<f32>,
+    pending_channels: u8,
 }
 
 impl std::fmt::Debug for Audio {
@@ -99,12 +102,15 @@ impl Default for Audio {
             att: [1.0; 3],
             started: false,
             levels: Levels::default(),
+            pending: Vec::new(),
+            pending_channels: 0,
         }
     }
 }
 
 impl Audio {
     /// Adds interleaved samples. Mono input feeds both channels; extra channels are ignored.
+    /// A partial frame at the end waits for the rest of its samples in the next call.
     pub(crate) fn push(&mut self, interleaved: &[f32], channels: u8, rate: u32) {
         if channels == 0 {
             return;
@@ -112,6 +118,31 @@ impl Audio {
         if rate > 0 {
             self.rate = rate;
         }
+        let width = usize::from(channels);
+        if self.pending_channels != channels {
+            self.pending.clear();
+            self.pending_channels = channels;
+        }
+        let mut data = interleaved;
+        if !self.pending.is_empty() {
+            let missing = width - self.pending.len();
+            let (head, rest) = data.split_at(missing.min(data.len()));
+            self.pending.extend_from_slice(head);
+            data = rest;
+            if self.pending.len() < width {
+                return;
+            }
+            let frame = std::mem::take(&mut self.pending);
+            self.push_frames(&frame, width);
+        }
+        let whole = data.len() / width * width;
+        // Only the newest WINDOW frames can stay, so older ones are skipped unread.
+        let skip = (whole / width).saturating_sub(WINDOW) * width;
+        self.push_frames(&data[skip..whole], width);
+        self.pending.extend_from_slice(&data[whole..]);
+    }
+
+    fn push_frames(&mut self, frames: &[f32], width: usize) {
         let clean = |s: f32| {
             if s.is_finite() {
                 s.clamp(-1.0, 1.0)
@@ -119,9 +150,9 @@ impl Audio {
                 0.0
             }
         };
-        for frame in interleaved.chunks_exact(usize::from(channels)) {
+        for frame in frames.chunks_exact(width) {
             let left = clean(frame[0]);
-            let right = if channels > 1 { clean(frame[1]) } else { left };
+            let right = if width > 1 { clean(frame[1]) } else { left };
             self.left.push_back(left);
             self.right.push_back(right);
         }
@@ -334,6 +365,30 @@ mod tests {
         audio.waveform(0, &mut long);
         assert_eq!(long[WINDOW - 1], 0.2);
         assert!(long[WINDOW..].iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn a_frame_split_across_pushes_keeps_its_channels() {
+        let mut audio = Audio::default();
+        audio.push(&[0.1, -0.1, 0.2], 2, RATE);
+        audio.push(&[-0.2, 0.3], 2, RATE);
+        audio.push(&[-0.3], 2, RATE);
+        let (mut left, mut right) = ([0.0; 3], [0.0; 3]);
+        audio.waveform(0, &mut left);
+        audio.waveform(1, &mut right);
+        assert_eq!(left, [0.1, 0.2, 0.3]);
+        assert_eq!(right, [-0.1, -0.2, -0.3]);
+    }
+
+    #[test]
+    fn a_huge_push_keeps_only_the_newest_window() {
+        let mut audio = Audio::default();
+        let samples: Vec<f32> = (0..4_000_000).map(|i| (i % 7) as f32 * 0.1).collect();
+        audio.push(&samples, 2, RATE);
+        assert_eq!(audio.left.len(), WINDOW);
+        let mut newest = [0.0; 1];
+        audio.waveform(0, &mut newest);
+        assert_eq!(newest[0], samples[samples.len() - 2]);
     }
 
     #[test]
