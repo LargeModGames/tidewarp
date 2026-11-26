@@ -16,5 +16,6 @@ mod preset;
 mod raster;
 mod vars;
 mod warp;
+mod waves;
 
 pub use preset::ParseError;
