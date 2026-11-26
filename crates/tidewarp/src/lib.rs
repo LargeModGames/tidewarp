@@ -8,6 +8,7 @@
 // most of their items are unused.
 #![allow(dead_code)]
 
+mod audio;
 mod eel;
 mod preset;
 

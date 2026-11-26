@@ -12,3 +12,6 @@ categories = ["multimedia::audio", "graphics", "rendering"]
 
 [lints]
 workspace = true
+
+[dependencies]
+realfft = "3.5.1"
