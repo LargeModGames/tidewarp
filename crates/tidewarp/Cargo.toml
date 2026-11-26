@@ -16,3 +16,11 @@ workspace = true
 
 [dependencies]
 realfft = "3.5.1"
+wgslift = { git = "https://github.com/LargeModGames/wgslift", optional = true }
+wgpu = { version = "30.0.2", optional = true }
+bytemuck = { version = "1.25.2", features = ["derive"], optional = true }
+pollster = { version = "1.0.3", optional = true }
+
+[features]
+## Renders shader presets on the GPU through wgpu.
+gpu = ["dep:wgslift", "dep:wgpu", "dep:bytemuck", "dep:pollster"]
