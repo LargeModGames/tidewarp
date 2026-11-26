@@ -1,0 +1,20 @@
+[preset00]
+fDecay=0.930000
+fGammaAdj=1.400000
+fWaveAlpha=0.000000
+zoom=1.002000
+warp=0.000000
+wavecode_0_enabled=1
+wavecode_0_samples=256
+wavecode_0_bAdditive=1
+wavecode_0_bDrawThick=1
+wavecode_0_scaling=1.000000
+wavecode_0_smoothing=0.500000
+wavecode_0_r=0.300000
+wavecode_0_g=0.800000
+wavecode_0_b=1.000000
+wavecode_0_a=0.800000
+wave_0_per_point1=angle = sample*6.283;
+wave_0_per_point2=x = 0.5 + 0.3*sin(angle*2 + time*0.4) + value1*0.05;
+wave_0_per_point3=y = 0.5 + 0.3*sin(angle*3 + time*0.3) + value2*0.05;
+wave_0_per_point4=r = 0.5 + 0.5*sin(angle + time);

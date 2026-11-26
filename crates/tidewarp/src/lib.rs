@@ -15,6 +15,7 @@ mod eel;
 mod engine;
 mod equations;
 mod preset;
+pub mod presets;
 mod raster;
 mod vars;
 mod warp;

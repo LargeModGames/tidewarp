@@ -1,0 +1,18 @@
+[preset00]
+fDecay=0.940000
+fGammaAdj=1.400000
+nWaveMode=3
+fWaveAlpha=0.800000
+fWaveScale=1.000000
+fWaveSmoothing=0.300000
+bWaveDots=1
+bAdditiveWaves=1
+wave_y=0.150000
+zoom=1.000000
+warp=0.000000
+dy=-0.004000
+per_frame_1=wave_r = 1;
+per_frame_2=wave_g = 0.35 + 0.25*min(mid, 2);
+per_frame_3=wave_b = 0.1;
+per_frame_4=dy = -0.003 - 0.002*min(bass_att, 2);
+per_pixel_1=dx = 0.0015*sin(y*12 + time*0.7);
