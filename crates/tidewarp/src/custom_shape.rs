@@ -1,0 +1,405 @@
+//! Custom shapes: filled, bordered polygons, optionally textured with the previous frame.
+
+use crate::canvas::Canvas;
+use crate::custom_wave::T_COUNT;
+use crate::eel::{Context, Globals, Pool, Program, Rng};
+use crate::equations::{
+    CodeError, FRAME_FUEL, InputSlots, Inputs, Q_COUNT, compile, numbered_slots, read_slots,
+    write_slots,
+};
+use crate::preset::CustomShape;
+use crate::raster::{Paint, blend, polyline, to_pixels, triangle};
+
+const MAX_INSTANCES: usize = 1024;
+/// Evaluation steps for all instances of one shape in one frame.
+const SHAPE_FUEL: u64 = FRAME_FUEL * 4;
+
+/// The shape variables, in the order of [`SHAPE_VARS`].
+#[derive(Debug, Clone, Copy)]
+enum S {
+    Sides,
+    Thick,
+    Additive,
+    X,
+    Y,
+    Rad,
+    Ang,
+    Textured,
+    TexZoom,
+    TexAng,
+    R,
+    G,
+    B,
+    A,
+    R2,
+    G2,
+    B2,
+    A2,
+    BorderR,
+    BorderG,
+    BorderB,
+    BorderA,
+}
+
+/// Variable name, file key and default of each shape variable.
+const SHAPE_VARS: [(&str, &str, f64); 22] = [
+    ("sides", "sides", 4.0),
+    ("thick", "thickoutline", 0.0),
+    ("additive", "additive", 0.0),
+    ("x", "x", 0.5),
+    ("y", "y", 0.5),
+    ("rad", "rad", 0.1),
+    ("ang", "ang", 0.0),
+    ("textured", "textured", 0.0),
+    ("tex_zoom", "tex_zoom", 1.0),
+    ("tex_ang", "tex_ang", 0.0),
+    ("r", "r", 1.0),
+    ("g", "g", 0.0),
+    ("b", "b", 0.0),
+    ("a", "a", 1.0),
+    ("r2", "r2", 0.0),
+    ("g2", "g2", 1.0),
+    ("b2", "b2", 0.0),
+    ("a2", "a2", 0.0),
+    ("border_r", "border_r", 1.0),
+    ("border_g", "border_g", 1.0),
+    ("border_b", "border_b", 1.0),
+    ("border_a", "border_a", 0.1),
+];
+
+#[derive(Debug, Clone)]
+pub(crate) struct ShapeRuntime {
+    base: [f64; 22],
+    instances: usize,
+    pool: Pool,
+    inputs: InputSlots,
+    vars: [usize; 22],
+    instance: usize,
+    num_inst: usize,
+    q: [usize; Q_COUNT],
+    t: [usize; T_COUNT],
+    init: Program,
+    per_frame: Program,
+    sticky_t: [f64; T_COUNT],
+}
+
+impl ShapeRuntime {
+    /// Compiles an enabled custom shape; returns `Ok(None)` for a disabled slot.
+    pub(crate) fn compile(
+        shape: &CustomShape,
+        index: usize,
+    ) -> Result<Option<ShapeRuntime>, CodeError> {
+        if shape.value("enabled", 0.0) == 0.0 {
+            return Ok(None);
+        }
+        let base = SHAPE_VARS.map(|(_, key, default)| shape.value(key, default));
+        let instances = shape
+            .value("num_inst", 1.0)
+            .clamp(1.0, MAX_INSTANCES as f64) as usize;
+        let mut pool = Pool::default();
+        let inputs = InputSlots::new(&mut pool);
+        let vars = SHAPE_VARS.map(|(name, _, _)| pool.slot(name));
+        let instance = pool.slot("instance");
+        let num_inst = pool.slot("num_inst");
+        let q = numbered_slots(&mut pool, "q");
+        let t = numbered_slots(&mut pool, "t");
+        let init = compile(&shape.init, &mut pool, &format!("shape_{index}_init"))?;
+        let per_frame = compile(
+            &shape.per_frame,
+            &mut pool,
+            &format!("shape_{index}_per_frame"),
+        )?;
+        Ok(Some(ShapeRuntime {
+            base,
+            instances,
+            pool,
+            inputs,
+            vars,
+            instance,
+            num_inst,
+            q,
+            t,
+            init,
+            per_frame,
+            sticky_t: [0.0; T_COUNT],
+        }))
+    }
+
+    /// Runs the init code once, with the q values the preset's init code left.
+    pub(crate) fn init(
+        &mut self,
+        inputs: &Inputs,
+        q: &[f64; Q_COUNT],
+        globals: &mut Globals,
+        rng: &mut Rng,
+    ) {
+        self.inputs.write(&mut self.pool, inputs);
+        write_slots(&mut self.pool, &self.vars, &self.base);
+        write_slots(&mut self.pool, &self.q, q);
+        let mut fuel = FRAME_FUEL;
+        self.init.run(&mut Context {
+            pool: &mut self.pool,
+            globals,
+            rng,
+            fuel: &mut fuel,
+        });
+        self.sticky_t = read_slots(&self.pool, &self.t);
+    }
+
+    /// Runs the per-frame code once per instance and draws each instance.
+    pub(crate) fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        previous: &Canvas,
+        inputs: &Inputs,
+        q: &[f64; Q_COUNT],
+        globals: &mut Globals,
+        rng: &mut Rng,
+    ) {
+        self.inputs.write(&mut self.pool, inputs);
+        self.pool.set(self.num_inst, self.instances as f64);
+        let mut fuel = SHAPE_FUEL;
+        for instance in 0..self.instances {
+            write_slots(&mut self.pool, &self.vars, &self.base);
+            write_slots(&mut self.pool, &self.q, q);
+            write_slots(&mut self.pool, &self.t, &self.sticky_t);
+            self.pool.set(self.instance, instance as f64);
+            self.per_frame.run(&mut Context {
+                pool: &mut self.pool,
+                globals,
+                rng,
+                fuel: &mut fuel,
+            });
+            let values = read_slots(&self.pool, &self.vars);
+            draw_shape(canvas, previous, &values);
+        }
+    }
+}
+
+fn paint(values: &[f64; 22], channels: [S; 4], additive: bool) -> Paint {
+    let [r, g, b, a] = channels.map(|c| values[c as usize].clamp(0.0, 1.0) as f32);
+    Paint {
+        color: [r, g, b],
+        alpha: a,
+        additive,
+    }
+}
+
+fn draw_shape(canvas: &mut Canvas, previous: &Canvas, v: &[f64; 22]) {
+    let get = |s: S| v[s as usize];
+    let sides = get(S::Sides).clamp(3.0, 100.0).floor() as usize;
+    let additive = get(S::Additive) != 0.0;
+    let center_paint = paint(v, [S::R, S::G, S::B, S::A], additive);
+    let rim_paint = paint(v, [S::R2, S::G2, S::B2, S::A2], additive);
+    let border_paint = paint(
+        v,
+        [S::BorderR, S::BorderG, S::BorderB, S::BorderA],
+        additive,
+    );
+    let (width, height) = (canvas.width() as f32, canvas.height() as f32);
+    let center = to_pixels(canvas, get(S::X), get(S::Y));
+    let radius = (get(S::Rad) as f32).max(0.0) * width.min(height);
+    if !(center[0].is_finite() && center[1].is_finite() && radius.is_finite()) {
+        return;
+    }
+    let rim: Vec<[f32; 2]> = (0..=sides)
+        .map(|k| {
+            let angle = get(S::Ang) as f32 + k as f32 * std::f32::consts::TAU / sides as f32;
+            [
+                center[0] + radius * angle.cos(),
+                center[1] - radius * angle.sin(),
+            ]
+        })
+        .collect();
+
+    if center_paint.alpha > 0.0 || rim_paint.alpha > 0.0 {
+        let textured = get(S::Textured) != 0.0;
+        let zoom = (get(S::TexZoom) as f32).abs().max(1e-3);
+        let (sin, cos) = (get(S::TexAng) as f32).sin_cos();
+        // Texture coordinates: the shape's offset from its center, zoomed and turned, around the screen center.
+        let uv = |p: [f32; 2]| {
+            let (dx, dy) = (
+                (p[0] - center[0]) / width / zoom,
+                (p[1] - center[1]) / height / zoom,
+            );
+            [0.5 + dx * cos - dy * sin, 0.5 + dx * sin + dy * cos]
+        };
+        for pair in rim.windows(2) {
+            if textured {
+                textured_triangle(
+                    canvas,
+                    previous,
+                    [
+                        (center, uv(center), center_paint),
+                        (pair[0], uv(pair[0]), rim_paint),
+                        (pair[1], uv(pair[1]), rim_paint),
+                    ],
+                );
+            } else {
+                triangle(
+                    canvas,
+                    [
+                        (center, center_paint),
+                        (pair[0], rim_paint),
+                        (pair[1], rim_paint),
+                    ],
+                );
+            }
+        }
+    }
+    if border_paint.alpha > 0.0 {
+        let points: Vec<_> = rim.iter().map(|p| (*p, border_paint)).collect();
+        polyline(canvas, &points, get(S::Thick) != 0.0);
+    }
+}
+
+/// A filled triangle that shows the previous frame, tinted by the interpolated paint.
+fn textured_triangle(
+    canvas: &mut Canvas,
+    previous: &Canvas,
+    corners: [([f32; 2], [f32; 2], Paint); 3],
+) {
+    let [(a, ua, pa), (b, ub, pb), (c, uc, pc)] = corners;
+    let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+    if area.abs() < 1e-6 || !area.is_finite() {
+        return;
+    }
+    let min_x = a[0].min(b[0]).min(c[0]).floor().max(0.0) as i64;
+    let max_x = a[0].max(b[0]).max(c[0]).ceil().min(canvas.width() as f32) as i64;
+    let min_y = a[1].min(b[1]).min(c[1]).floor().max(0.0) as i64;
+    let max_y = a[1].max(b[1]).max(c[1]).ceil().min(canvas.height() as f32) as i64;
+    for y in min_y..max_y {
+        for x in min_x..max_x {
+            let p = [x as f32 + 0.5, y as f32 + 0.5];
+            let w0 = ((b[0] - p[0]) * (c[1] - p[1]) - (c[0] - p[0]) * (b[1] - p[1])) / area;
+            let w1 = ((c[0] - p[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (c[1] - p[1])) / area;
+            let w2 = 1.0 - w0 - w1;
+            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                continue;
+            }
+            let u = ua[0] * w0 + ub[0] * w1 + uc[0] * w2;
+            let v = ua[1] * w0 + ub[1] * w1 + uc[1] * w2;
+            let texel = previous.sample(u, v, true);
+            let tint: [f32; 3] =
+                std::array::from_fn(|k| pa.color[k] * w0 + pb.color[k] * w1 + pc.color[k] * w2);
+            let paint = Paint {
+                color: std::array::from_fn(|k| texel[k] * tint[k]),
+                alpha: pa.alpha * w0 + pb.alpha * w1 + pc.alpha * w2,
+                additive: pa.additive,
+            };
+            blend(canvas, x, y, paint);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::Levels;
+    use crate::preset::Preset;
+
+    fn inputs() -> Inputs {
+        Inputs {
+            time: 0.0,
+            fps: 30.0,
+            frame: 0.0,
+            progress: 0.0,
+            levels: Levels::default(),
+            mesh_x: 8.0,
+            mesh_y: 6.0,
+            pixels_x: 100.0,
+            pixels_y: 100.0,
+        }
+    }
+
+    fn shape(body: &str) -> ShapeRuntime {
+        let preset = Preset::parse(&format!("shapecode_0_enabled=1\n{body}")).unwrap();
+        ShapeRuntime::compile(&preset.shapes[0], 0)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn draw(shape: &mut ShapeRuntime, previous: &Canvas) -> Canvas {
+        let mut canvas = Canvas::new(100, 100);
+        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
+        shape.init(&inputs(), &[0.0; Q_COUNT], &mut globals, &mut rng);
+        shape.draw(
+            &mut canvas,
+            previous,
+            &inputs(),
+            &[0.0; Q_COUNT],
+            &mut globals,
+            &mut rng,
+        );
+        canvas
+    }
+
+    #[test]
+    fn a_filled_shape_blends_center_to_rim_color() {
+        let mut s = shape(
+            "shapecode_0_sides=40\nshapecode_0_rad=0.4\nshapecode_0_r=1\nshapecode_0_g=0\nshapecode_0_b=0\n\
+             shapecode_0_a=1\nshapecode_0_r2=0\nshapecode_0_g2=0\nshapecode_0_b2=1\nshapecode_0_a2=1\nshapecode_0_border_a=0\n",
+        );
+        let canvas = draw(&mut s, &Canvas::new(100, 100));
+        let center = canvas.get(50, 50);
+        let near_rim = canvas.get(87, 50);
+        assert!(center[0] > 0.9 && center[2] < 0.1);
+        assert!(near_rim[2] > 0.8);
+        assert_eq!(canvas.get(2, 2), [0.0; 3]);
+    }
+
+    #[test]
+    fn y_counts_from_the_bottom() {
+        let mut s = shape("shapecode_0_y=0.1\nshapecode_0_rad=0.05\nshapecode_0_a2=1\n");
+        let canvas = draw(&mut s, &Canvas::new(100, 100));
+        assert!(canvas.get(50, 90)[0] > 0.0);
+        assert_eq!(canvas.get(50, 10), [0.0; 3]);
+    }
+
+    #[test]
+    fn instances_run_the_code_once_each() {
+        let mut s = shape(
+            "shapecode_0_num_inst=4\nshapecode_0_rad=0.03\nshapecode_0_border_a=0\n\
+             shape_0_per_frame1=x = 0.125 + instance*0.25; y = 0.5; total = total + 1;\n",
+        );
+        let canvas = draw(&mut s, &Canvas::new(100, 100));
+        for x in [12, 37, 62, 87] {
+            assert!(canvas.get(x, 50)[0] > 0.0, "instance at {x} missing");
+        }
+        let total = s.pool.slot("total");
+        assert_eq!(s.pool.get(total), 4.0);
+    }
+
+    #[test]
+    fn a_textured_shape_shows_the_previous_frame() {
+        let mut previous = Canvas::new(100, 100);
+        previous.fill([0.0, 1.0, 0.0]);
+        let mut s = shape(
+            "shapecode_0_textured=1\nshapecode_0_rad=0.3\nshapecode_0_r=1\nshapecode_0_g=1\nshapecode_0_b=1\n\
+             shapecode_0_r2=1\nshapecode_0_g2=1\nshapecode_0_b2=1\nshapecode_0_a2=1\nshapecode_0_border_a=0\n",
+        );
+        let canvas = draw(&mut s, &previous);
+        assert!(canvas.get(50, 50)[1] > 0.9);
+        assert!(canvas.get(50, 50)[0] < 0.1);
+    }
+
+    #[test]
+    fn the_border_is_drawn_without_a_fill() {
+        let mut s = shape(
+            "shapecode_0_a=0\nshapecode_0_a2=0\nshapecode_0_border_a=1\nshapecode_0_rad=0.3\nshapecode_0_sides=4\n",
+        );
+        let canvas = draw(&mut s, &Canvas::new(100, 100));
+        assert_eq!(canvas.get(50, 50), [0.0; 3]);
+        assert!(canvas.pixels().iter().any(|p| p[0] > 0.9));
+    }
+
+    #[test]
+    fn t_values_reset_to_the_init_values_for_each_instance() {
+        let mut s = shape(
+            "shapecode_0_num_inst=3\nshape_0_init1=t1 = 2;\nshape_0_per_frame1=t1 = t1 + 1; last = t1;\n",
+        );
+        draw(&mut s, &Canvas::new(10, 10));
+        let last = s.pool.slot("last");
+        assert_eq!(s.pool.get(last), 3.0);
+    }
+}
