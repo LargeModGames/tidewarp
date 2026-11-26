@@ -40,6 +40,12 @@ impl Mesh {
         mesh
     }
 
+    /// The number of cells across and down; the grid has one more point each way.
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    pub(crate) fn cells(&self) -> (usize, usize) {
+        (self.cols, self.rows)
+    }
+
     /// The screen position of a grid point, in `[0, 1]` with y down.
     pub(crate) fn position(&self, col: usize, row: usize) -> [f64; 2] {
         [col as f64 / self.cols as f64, row as f64 / self.rows as f64]
