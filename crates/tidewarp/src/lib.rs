@@ -3,6 +3,27 @@
 //! The host stays in control: the engine opens no window, reads no files, owns no
 //! audio device and keeps no clock. The host passes in preset text, audio samples
 //! and the time, and gets pixels back in a buffer it owns.
+//!
+//! ```
+//! use tidewarp::{ComfortMode, Config, Engine, Transition, presets};
+//!
+//! let mut engine = Engine::new(Config {
+//!     width: 64,
+//!     height: 36,
+//!     comfort: ComfortMode::Calm,
+//!     ..Config::default()
+//! });
+//! let id = engine.load_preset(presets::ALL[0].text)?;
+//! engine.switch_to(id, Transition::Cut)?;
+//!
+//! let mut rgba = vec![0u8; 64 * 36 * 4];
+//! for frame in 0..30 {
+//!     let samples: Vec<f32> = (0..2940).map(|i| ((frame * 1470 + i / 2) as f32 * 0.02).sin() * 0.5).collect();
+//!     engine.push_pcm(&samples, 2, 44_100);
+//!     engine.render_into(f64::from(frame) / 30.0, &mut rgba, 64 * 4)?;
+//! }
+//! # Ok::<(), tidewarp::Error>(())
+//! ```
 
 mod audio;
 mod canvas;
