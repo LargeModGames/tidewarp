@@ -10,6 +10,7 @@
 
 mod audio;
 mod canvas;
+mod composite;
 mod custom_shape;
 mod custom_wave;
 mod decor;
