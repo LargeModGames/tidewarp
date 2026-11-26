@@ -1,0 +1,623 @@
+//! The public engine: loads presets, takes audio and renders frames into a host buffer.
+
+use std::fmt;
+
+use crate::audio::{Audio, WINDOW};
+use crate::canvas::{Canvas, Rgb};
+use crate::composite::{composite, write_rgba};
+use crate::custom_shape::ShapeRuntime;
+use crate::custom_wave::{WaveData, WaveRuntime};
+use crate::decor::{borders, darken_center, motion_vectors};
+use crate::eel::{Globals, Rng};
+use crate::equations::{CodeError, Inputs, PresetCode};
+use crate::preset::{CUSTOM_SLOTS, ParseError, Preset};
+use crate::vars::{FrameParams, Settings, V};
+use crate::warp::{Mesh, WarpClock};
+use crate::waves::{WaveInput, draw_builtin};
+
+/// The simulation advances in steps of this many seconds, whatever the frame rate.
+pub const STEP_SECONDS: f64 = 1.0 / 30.0;
+/// At most this many steps run in one call, so a long pause does not stall the host.
+const MAX_STEPS_PER_RENDER: u32 = 4;
+
+/// Engine settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    /// Width of the rendered image in pixels.
+    pub width: u32,
+    /// Height of the rendered image in pixels.
+    pub height: u32,
+    /// Columns of the warp mesh. More columns give finer motion and cost more time.
+    pub mesh_x: u32,
+    /// Rows of the warp mesh.
+    pub mesh_y: u32,
+    /// Seed of the random numbers presets get from `rand()`.
+    pub seed: u64,
+    /// Load presets with shader code and render them without their shaders.
+    /// When false, such presets fail to load with [`Error::NeedsShaders`].
+    pub allow_shader_presets: bool,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            width: 320,
+            height: 180,
+            mesh_x: 48,
+            mesh_y: 36,
+            seed: 0,
+            allow_shader_presets: false,
+        }
+    }
+}
+
+/// Identifies a preset loaded with [`Engine::load_preset`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PresetId(usize);
+
+/// How [`Engine::switch_to`] changes to the new preset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Transition {
+    /// Show the new preset at once.
+    Cut,
+    /// Cross-fade from the current preset over this many seconds.
+    Blend(f64),
+}
+
+/// What happened during one call to [`Engine::render_into`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct FrameInfo {
+    /// Simulation steps that ran during this call.
+    pub steps: u32,
+}
+
+/// Why the engine could not load a preset or render a frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// The preset text could not be parsed.
+    Parse(ParseError),
+    /// A block of preset code failed to compile.
+    Code {
+        /// The block, for example `per_frame` or `wave_2_per_point`.
+        block: String,
+        /// What is wrong with it.
+        message: String,
+    },
+    /// The preset needs pixel shaders, which this version cannot run.
+    NeedsShaders,
+    /// The id does not belong to a loaded preset.
+    UnknownPreset,
+    /// The pixel buffer is smaller than the image, or the stride is shorter than a row.
+    BufferTooSmall,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Parse(e) => write!(f, "cannot parse preset: {e}"),
+            Error::Code { block, message } => write!(f, "error in {block}: {message}"),
+            Error::NeedsShaders => {
+                write!(f, "preset needs pixel shaders, which are not supported yet")
+            }
+            Error::UnknownPreset => write!(f, "no preset with this id is loaded"),
+            Error::BufferTooSmall => write!(f, "pixel buffer is too small for the image"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<ParseError> for Error {
+    fn from(e: ParseError) -> Error {
+        Error::Parse(e)
+    }
+}
+
+impl From<CodeError> for Error {
+    fn from(e: CodeError) -> Error {
+        Error::Code {
+            block: e.block,
+            message: e.error.to_string(),
+        }
+    }
+}
+
+/// A loaded preset, compiled and ready to start.
+#[derive(Debug, Clone)]
+struct Template {
+    code: PresetCode,
+    waves: [Option<WaveRuntime>; CUSTOM_SLOTS],
+    shapes: [Option<ShapeRuntime>; CUSTOM_SLOTS],
+    settings: Settings,
+}
+
+/// A running preset with its own feedback image.
+#[derive(Debug, Clone)]
+struct Instance {
+    template: Template,
+    canvas: Canvas,
+    previous: Canvas,
+    mesh: Mesh,
+    params: FrameParams,
+}
+
+/// Audio and timing shared by all running presets during one step.
+struct StepInput<'a> {
+    inputs: Inputs,
+    left: &'a [f32],
+    right: &'a [f32],
+    spectrum: &'a [f32],
+}
+
+impl Instance {
+    fn new(template: Template, config: &Config) -> Instance {
+        let (w, h) = (config.width as usize, config.height as usize);
+        Instance {
+            template,
+            canvas: Canvas::new(w, h),
+            previous: Canvas::new(w, h),
+            mesh: Mesh::new(config.mesh_x as usize, config.mesh_y as usize),
+            params: FrameParams::default(),
+        }
+    }
+
+    fn init(&mut self, inputs: &Inputs, globals: &mut Globals, rng: &mut Rng) {
+        let t = &mut self.template;
+        t.code.init(inputs, globals, rng);
+        let q = *t.code.frame_q();
+        for wave in t.waves.iter_mut().flatten() {
+            wave.init(inputs, &q, globals, rng);
+        }
+        for shape in t.shapes.iter_mut().flatten() {
+            shape.init(inputs, &q, globals, rng);
+        }
+    }
+
+    fn step(&mut self, input: &StepInput<'_>, globals: &mut Globals, rng: &mut Rng) {
+        let inputs = &input.inputs;
+        let t = &mut self.template;
+        self.params = t.code.run_frame(inputs, globals, rng);
+        let (w, h) = (self.canvas.width() as f64, self.canvas.height() as f64);
+        let side = w.min(h);
+        let clock = WarpClock {
+            time: inputs.time,
+            speed: t.settings.warp_speed,
+            scale: t.settings.warp_scale,
+        };
+        self.mesh
+            .compute(&mut t.code, globals, rng, clock, [w / side, h / side]);
+
+        std::mem::swap(&mut self.canvas, &mut self.previous);
+        let decay = self.params.get(V::decay).clamp(0.0, 1.0) as f32;
+        self.mesh.apply(
+            &self.previous,
+            &mut self.canvas,
+            decay,
+            self.params.on(V::wrap),
+        );
+        if self.params.on(V::darken_center) {
+            darken_center(&mut self.canvas);
+        }
+
+        let wave_input = WaveInput {
+            left: input.left,
+            right: input.right,
+            spectrum: input.spectrum,
+            levels: inputs.levels,
+            time: inputs.time,
+            aspect: w / h,
+        };
+        draw_builtin(&mut self.canvas, &self.params, &t.settings, &wave_input);
+        let q = *t.code.frame_q();
+        let data = WaveData {
+            left: input.left,
+            right: input.right,
+            spectrum: input.spectrum,
+        };
+        for wave in t.waves.iter_mut().flatten() {
+            wave.draw(&mut self.canvas, inputs, &q, &data, globals, rng);
+        }
+        for shape in t.shapes.iter_mut().flatten() {
+            shape.draw(&mut self.canvas, &self.previous, inputs, &q, globals, rng);
+        }
+        motion_vectors(&mut self.canvas, &self.params, &self.mesh);
+        borders(&mut self.canvas, &self.params);
+    }
+}
+
+/// A MilkDrop-format visualizer that renders into a buffer the host owns.
+pub struct Engine {
+    config: Config,
+    audio: Audio,
+    globals: Globals,
+    rng: Rng,
+    templates: Vec<Template>,
+    active: Option<Instance>,
+    /// The preset being faded out, with the blend's elapsed and total seconds.
+    fading: Option<(Instance, f64, f64)>,
+    last_time: Option<f64>,
+    backlog: f64,
+    steps: u64,
+    sim_time: f64,
+    left: Vec<f32>,
+    right: Vec<f32>,
+    colors: Vec<Rgb>,
+    fade_colors: Vec<Rgb>,
+}
+
+impl fmt::Debug for Engine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Engine")
+            .field("config", &self.config)
+            .field("presets", &self.templates.len())
+            .field("steps", &self.steps)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Engine {
+    /// Creates an engine with no preset loaded.
+    pub fn new(config: Config) -> Engine {
+        let config = Config {
+            width: config.width.max(1),
+            height: config.height.max(1),
+            mesh_x: config.mesh_x.clamp(1, 192),
+            mesh_y: config.mesh_y.clamp(1, 144),
+            ..config
+        };
+        Engine {
+            rng: Rng::new(config.seed),
+            config,
+            audio: Audio::default(),
+            globals: Globals::default(),
+            templates: Vec::new(),
+            active: None,
+            fading: None,
+            last_time: None,
+            backlog: 0.0,
+            steps: 0,
+            sim_time: 0.0,
+            left: vec![0.0; WINDOW],
+            right: vec![0.0; WINDOW],
+            colors: Vec::new(),
+            fade_colors: Vec::new(),
+        }
+    }
+
+    /// The settings the engine runs with, after clamping.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Parses and compiles `.milk` preset text. Reading the file is up to the host.
+    pub fn load_preset(&mut self, text: &str) -> Result<PresetId, Error> {
+        let preset = Preset::parse(text)?;
+        let settings = Settings::from_preset(&preset);
+        if settings.has_shaders && !self.config.allow_shader_presets {
+            return Err(Error::NeedsShaders);
+        }
+        let code = PresetCode::compile(&preset)?;
+        let mut waves: [Option<WaveRuntime>; CUSTOM_SLOTS] = Default::default();
+        let mut shapes: [Option<ShapeRuntime>; CUSTOM_SLOTS] = Default::default();
+        for i in 0..CUSTOM_SLOTS {
+            waves[i] = WaveRuntime::compile(&preset.waves[i], i)?;
+            shapes[i] = ShapeRuntime::compile(&preset.shapes[i], i)?;
+        }
+        self.templates.push(Template {
+            code,
+            waves,
+            shapes,
+            settings,
+        });
+        Ok(PresetId(self.templates.len() - 1))
+    }
+
+    /// Starts a loaded preset. Its init code runs now.
+    pub fn switch_to(&mut self, id: PresetId, transition: Transition) -> Result<(), Error> {
+        let template = self
+            .templates
+            .get(id.0)
+            .cloned()
+            .ok_or(Error::UnknownPreset)?;
+        let mut instance = Instance::new(template, &self.config);
+        let inputs = self.inputs();
+        instance.init(&inputs, &mut self.globals, &mut self.rng);
+        let old = self.active.replace(instance);
+        self.fading = match (transition, old) {
+            (Transition::Blend(seconds), Some(old)) if seconds > 0.0 && seconds.is_finite() => {
+                if let Some(active) = self.active.as_mut() {
+                    // The new preset starts from the old image, so the fade has no black gap.
+                    active.canvas = old.canvas.clone();
+                }
+                Some((old, 0.0, seconds))
+            }
+            _ => None,
+        };
+        Ok(())
+    }
+
+    /// Adds audio. `interleaved` holds `channels` samples per frame in `[-1, 1]`.
+    pub fn push_pcm(&mut self, interleaved: &[f32], channels: u8, sample_rate: u32) {
+        self.audio.push(interleaved, channels, sample_rate);
+    }
+
+    /// Changes the image size. The running presets start again from a black image.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.config.width = width.max(1);
+        self.config.height = height.max(1);
+        let (w, h) = (self.config.width as usize, self.config.height as usize);
+        let fading = self.fading.as_mut().map(|(i, _, _)| i);
+        for instance in self.active.iter_mut().chain(fading) {
+            instance.canvas = Canvas::new(w, h);
+            instance.previous = Canvas::new(w, h);
+        }
+    }
+
+    fn inputs(&self) -> Inputs {
+        Inputs {
+            time: self.sim_time,
+            fps: 1.0 / STEP_SECONDS,
+            frame: self.steps as f64,
+            progress: 0.0,
+            levels: self.audio.levels(),
+            mesh_x: f64::from(self.config.mesh_x),
+            mesh_y: f64::from(self.config.mesh_y),
+            pixels_x: f64::from(self.config.width),
+            pixels_y: f64::from(self.config.height),
+        }
+    }
+
+    fn step(&mut self) {
+        self.audio.analyze(STEP_SECONDS);
+        self.audio.waveform(0, &mut self.left);
+        self.audio.waveform(1, &mut self.right);
+        let input = StepInput {
+            inputs: self.inputs(),
+            left: &self.left,
+            right: &self.right,
+            spectrum: self.audio.spectrum(),
+        };
+        if let Some(active) = self.active.as_mut() {
+            active.step(&input, &mut self.globals, &mut self.rng);
+        }
+        if let Some((old, elapsed, total)) = self.fading.as_mut() {
+            old.step(&input, &mut self.globals, &mut self.rng);
+            *elapsed += STEP_SECONDS;
+            if *elapsed >= *total {
+                self.fading = None;
+            }
+        }
+        self.steps += 1;
+        self.sim_time += STEP_SECONDS;
+    }
+
+    /// Advances the simulation to `time_seconds` and writes the image as RGBA rows into `rgba`.
+    ///
+    /// `time_seconds` is the host's clock; only differences between calls matter.
+    /// Rows start `stride` bytes apart, and each row holds `width * 4` bytes.
+    pub fn render_into(
+        &mut self,
+        time_seconds: f64,
+        rgba: &mut [u8],
+        stride: usize,
+    ) -> Result<FrameInfo, Error> {
+        let (w, h) = (self.config.width as usize, self.config.height as usize);
+        if stride < w * 4 || rgba.len() < stride * (h - 1) + w * 4 {
+            return Err(Error::BufferTooSmall);
+        }
+
+        let elapsed = match self.last_time {
+            Some(last) if time_seconds.is_finite() => (time_seconds - last).max(0.0),
+            _ => STEP_SECONDS,
+        };
+        if time_seconds.is_finite() {
+            self.last_time = Some(time_seconds);
+        }
+        self.backlog = (self.backlog + elapsed).min(STEP_SECONDS * f64::from(MAX_STEPS_PER_RENDER));
+        let mut steps = 0;
+        while self.backlog >= STEP_SECONDS - 1e-9 {
+            self.backlog -= STEP_SECONDS;
+            self.step();
+            steps += 1;
+        }
+
+        match self.active.as_ref() {
+            Some(active) => composite(&active.canvas, &active.params, &mut self.colors),
+            None => {
+                self.colors.clear();
+                self.colors.resize(w * h, [0.0; 3]);
+            }
+        }
+        if let Some((old, elapsed, total)) = self.fading.as_ref() {
+            composite(&old.canvas, &old.params, &mut self.fade_colors);
+            let t = (elapsed / total).clamp(0.0, 1.0) as f32;
+            for (new, old) in self.colors.iter_mut().zip(&self.fade_colors) {
+                *new = std::array::from_fn(|k| old[k] + (new[k] - old[k]) * t);
+            }
+        }
+        write_rgba(&self.colors, w, rgba, stride);
+        Ok(FrameInfo { steps })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIMPLE: &str = "[preset00]\nfDecay=0.9\nzoom=1.02\nfWaveAlpha=1\nnWaveMode=0\n\
+        per_frame_1=wave_r = 0.5 + 0.5*sin(time);\nper_pixel_1=rot = rot + rad*0.1;\n";
+
+    fn engine() -> Engine {
+        Engine::new(Config {
+            width: 64,
+            height: 36,
+            mesh_x: 16,
+            mesh_y: 12,
+            ..Config::default()
+        })
+    }
+
+    fn render(engine: &mut Engine, time: f64) -> Vec<u8> {
+        let mut rgba = vec![0u8; 64 * 36 * 4];
+        engine.render_into(time, &mut rgba, 64 * 4).unwrap();
+        rgba
+    }
+
+    fn tone(frames: usize) -> Vec<f32> {
+        (0..frames * 2)
+            .map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5)
+            .collect()
+    }
+
+    #[test]
+    fn renders_black_before_any_preset() {
+        let mut engine = engine();
+        let rgba = render(&mut engine, 0.0);
+        assert!(rgba.chunks(4).all(|p| p == [0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn a_running_preset_draws_into_the_buffer() {
+        let mut engine = engine();
+        let id = engine.load_preset(SIMPLE).unwrap();
+        engine.switch_to(id, Transition::Cut).unwrap();
+        engine.push_pcm(&tone(2048), 2, 44_100);
+        let mut rgba = Vec::new();
+        for frame in 0..10 {
+            rgba = render(&mut engine, f64::from(frame) / 30.0);
+        }
+        assert!(rgba.chunks(4).any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0));
+    }
+
+    #[test]
+    fn steps_follow_the_clock_not_the_call_rate() {
+        let mut engine = engine();
+        let id = engine.load_preset(SIMPLE).unwrap();
+        engine.switch_to(id, Transition::Cut).unwrap();
+        let mut rgba = vec![0u8; 64 * 36 * 4];
+        let first = engine.render_into(10.0, &mut rgba, 256).unwrap();
+        assert_eq!(first.steps, 1);
+        // Calls at 120 Hz run a step only every fourth call.
+        let steps: u32 = (1..=12)
+            .map(|i| {
+                engine
+                    .render_into(10.0 + f64::from(i) / 120.0, &mut rgba, 256)
+                    .unwrap()
+                    .steps
+            })
+            .sum();
+        assert_eq!(steps, 3);
+        // A long pause runs at most four steps.
+        assert_eq!(
+            engine.render_into(100.0, &mut rgba, 256).unwrap().steps,
+            MAX_STEPS_PER_RENDER
+        );
+    }
+
+    #[test]
+    fn the_same_seed_and_input_give_the_same_image() {
+        let run = || {
+            let mut engine = engine();
+            let id = engine
+                .load_preset("per_frame_1=wave_r = rand(100)/100;\nfWaveAlpha=1\n")
+                .unwrap();
+            engine.switch_to(id, Transition::Cut).unwrap();
+            engine.push_pcm(&tone(1024), 2, 44_100);
+            (0..5)
+                .map(|f| render(&mut engine, f64::from(f) / 30.0))
+                .last()
+                .unwrap()
+        };
+        assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn shader_presets_are_rejected_unless_allowed() {
+        let text = "zoom=1\nwarp_1=`shader_body { ret = 1; }\n";
+        assert_eq!(engine().load_preset(text).unwrap_err(), Error::NeedsShaders);
+        let mut lenient = Engine::new(Config {
+            allow_shader_presets: true,
+            ..Config::default()
+        });
+        assert!(lenient.load_preset(text).is_ok());
+    }
+
+    #[test]
+    fn errors_name_the_problem() {
+        let mut engine = engine();
+        assert_eq!(
+            engine.load_preset("").unwrap_err(),
+            Error::Parse(ParseError::Empty)
+        );
+        let err = engine
+            .load_preset("wavecode_1_enabled=1\nwave_1_per_point1=x = (;\n")
+            .unwrap_err();
+        assert!(matches!(err, Error::Code { ref block, .. } if block == "wave_1_per_point"));
+        assert_eq!(
+            engine.switch_to(PresetId(99), Transition::Cut).unwrap_err(),
+            Error::UnknownPreset
+        );
+    }
+
+    #[test]
+    fn a_small_buffer_is_an_error() {
+        let mut engine = engine();
+        let mut small = vec![0u8; 10];
+        assert_eq!(
+            engine.render_into(0.0, &mut small, 256).unwrap_err(),
+            Error::BufferTooSmall
+        );
+        let mut rgba = vec![0u8; 64 * 36 * 4];
+        assert_eq!(
+            engine.render_into(0.0, &mut rgba, 100).unwrap_err(),
+            Error::BufferTooSmall
+        );
+    }
+
+    #[test]
+    fn a_wider_stride_leaves_the_padding_alone() {
+        let mut engine = engine();
+        let stride = 64 * 4 + 8;
+        let mut rgba = vec![9u8; stride * 36];
+        engine.render_into(0.0, &mut rgba, stride).unwrap();
+        assert_eq!(&rgba[64 * 4..stride], &[9; 8]);
+    }
+
+    #[test]
+    fn a_blend_fades_and_then_ends() {
+        let mut engine = engine();
+        let a = engine.load_preset(SIMPLE).unwrap();
+        let b = engine.load_preset("fDecay=0.5\nfWaveAlpha=0\n").unwrap();
+        engine.switch_to(a, Transition::Cut).unwrap();
+        for f in 0..5 {
+            render(&mut engine, f64::from(f) / 30.0);
+        }
+        engine.switch_to(b, Transition::Blend(0.5)).unwrap();
+        assert!(engine.fading.is_some());
+        for f in 5..30 {
+            render(&mut engine, f64::from(f) / 30.0);
+        }
+        assert!(engine.fading.is_none());
+    }
+
+    #[test]
+    fn resize_changes_the_image_size() {
+        let mut engine = engine();
+        let id = engine.load_preset(SIMPLE).unwrap();
+        engine.switch_to(id, Transition::Cut).unwrap();
+        engine.resize(10, 5);
+        let mut rgba = vec![0u8; 10 * 5 * 4];
+        assert!(engine.render_into(0.0, &mut rgba, 40).is_ok());
+    }
+
+    #[test]
+    fn non_finite_times_do_not_break_the_clock() {
+        let mut engine = engine();
+        let mut rgba = vec![0u8; 64 * 36 * 4];
+        engine.render_into(f64::NAN, &mut rgba, 256).unwrap();
+        engine.render_into(f64::INFINITY, &mut rgba, 256).unwrap();
+        assert!(engine.render_into(1.0, &mut rgba, 256).unwrap().steps <= MAX_STEPS_PER_RENDER);
+    }
+}

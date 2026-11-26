@@ -27,12 +27,9 @@ impl Canvas {
         self.height
     }
 
+    #[cfg(test)]
     pub(crate) fn pixels(&self) -> &[Rgb] {
         &self.pixels
-    }
-
-    pub(crate) fn pixels_mut(&mut self) -> &mut [Rgb] {
-        &mut self.pixels
     }
 
     pub(crate) fn get(&self, x: usize, y: usize) -> Rgb {
@@ -43,6 +40,7 @@ impl Canvas {
         self.pixels[y * self.width + x] = color;
     }
 
+    #[cfg(test)]
     pub(crate) fn fill(&mut self, color: Rgb) {
         self.pixels.fill(color);
     }
