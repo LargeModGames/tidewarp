@@ -10,6 +10,7 @@
 
 mod audio;
 mod canvas;
+mod custom_wave;
 mod eel;
 mod equations;
 mod preset;
