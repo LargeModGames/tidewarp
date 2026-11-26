@@ -13,6 +13,10 @@ use crate::vars::{FrameParams, V};
 use crate::warp::Mesh;
 
 pub(super) const BLUR_UNIFORM_BYTES: u64 = 32;
+/// The Gaussian width of each blur level in texels of that level (1/2, 1/4 and 1/8 of
+/// the canvas). Measured on MilkDrop 2, the levels reach 3.7, 13.9 and 26.8 canvas
+/// pixels at 640x360.
+const BLUR_SIGMA: [f32; 3] = [1.82, 3.48, 3.15];
 /// Cells of the grid the composite shader is drawn over.
 const COMP_CELLS: (usize, usize) = (32, 24);
 const BLUR_LEVELS: usize = 3;
@@ -303,7 +307,8 @@ impl Surface {
                 (2 * level + 1, down, [0.0, 1.0], [0.0, 1.0], &blur.view),
             ];
             for (pass_index, step, src, dst, target) in passes {
-                let uniforms = [step[0], step[1], src[0], src[1], dst[0], dst[1], 0.0, 0.0];
+                let sigma = BLUR_SIGMA[level];
+                let uniforms = [step[0], step[1], src[0], src[1], dst[0], dst[1], sigma, 0.0];
                 gpu.queue.write_buffer(
                     &self.blur_uniforms[pass_index],
                     0,

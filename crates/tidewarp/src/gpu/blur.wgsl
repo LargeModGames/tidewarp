@@ -1,11 +1,12 @@
-// One direction of a blur level: a 7-tap Gaussian along `step`. The source is unpacked
+// One direction of a blur level: a Gaussian along `step`. The source is unpacked
 // from its (min, max) range and the result is packed into the destination's range.
 
 struct Blur {
     step: vec2<f32>,
     src: vec2<f32>,
     dst: vec2<f32>,
-    pad: vec2<f32>,
+    // x: the Gaussian width in texels of this level.
+    sigma: vec2<f32>,
 }
 
 @group(0) @binding(0) var<uniform> blur: Blur;
@@ -34,10 +35,17 @@ fn tap(uv: vec2<f32>, k: f32) -> vec3<f32> {
 
 @fragment
 fn fs(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
-    let sum = textureSample(source, source_sampler, uv).rgb * 0.24
-        + tap(uv, 1.0) * 0.2
-        + tap(uv, 2.0) * 0.12
-        + tap(uv, 3.0) * 0.06;
+    // Up to 9 taps on each side, weights normalized.
+    let sigma = max(blur.sigma.x, 0.5);
+    var sum = textureSample(source, source_sampler, uv).rgb;
+    var total = 1.0;
+    for (var k = 1; k <= 9; k++) {
+        let x = f32(k);
+        let w = exp(-x * x / (2.0 * sigma * sigma));
+        sum += tap(uv, x) * w;
+        total += 2.0 * w;
+    }
+    sum /= total;
     let value = sum * (blur.src.y - blur.src.x) + blur.src.x;
     let range = blur.dst.y - blur.dst.x;
     let span = select(range, 1e-6, abs(range) < 1e-6);
