@@ -8,10 +8,48 @@ use crate::preset::Preset;
 use crate::vars::{FrameParams, V};
 
 pub(crate) const Q_COUNT: usize = 32;
-/// Evaluation steps for one run of init or per-frame code.
+/// Evaluation steps for one run of init code.
 pub(crate) const FRAME_FUEL: u64 = 1 << 22;
-/// Evaluation steps for all per-vertex runs of one frame together.
-const VERTEX_FUEL: u64 = 1 << 24;
+/// Evaluation steps for all code of one preset step together: per-frame, per-vertex,
+/// and every custom wave and shape.
+pub(crate) const STEP_FUEL: u64 = 1 << 23;
+
+/// State that all code of a preset shares: the global registers and memory, the random
+/// numbers, and the evaluation steps left in the current step.
+#[derive(Debug, Clone)]
+pub(crate) struct Shared {
+    pub(crate) globals: Globals,
+    pub(crate) rng: Rng,
+    pub(crate) fuel: u64,
+}
+
+impl Shared {
+    pub(crate) fn new(seed: u64) -> Shared {
+        Shared {
+            globals: Globals::default(),
+            rng: Rng::new(seed),
+            fuel: STEP_FUEL,
+        }
+    }
+
+    /// Runs a program against `pool`, spending the step's fuel.
+    pub(crate) fn run(&mut self, program: &Program, pool: &mut Pool) -> f64 {
+        program.run(&mut Context {
+            pool,
+            globals: &mut self.globals,
+            rng: &mut self.rng,
+            fuel: &mut self.fuel,
+        })
+    }
+
+    /// Runs init code with its own fuel, so it does not spend the step's fuel.
+    pub(crate) fn run_init(&mut self, program: &Program, pool: &mut Pool) -> f64 {
+        let step = std::mem::replace(&mut self.fuel, FRAME_FUEL);
+        let value = self.run(program, pool);
+        self.fuel = step;
+        value
+    }
+}
 
 /// Values the host and the engine supply every frame; equations only read them.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -200,7 +238,6 @@ pub(crate) struct PresetCode {
     per_vertex: Program,
     sticky_q: [f64; Q_COUNT],
     frame_q: [f64; Q_COUNT],
-    vertex_fuel: u64,
     frame_motion: Motion,
 }
 
@@ -238,7 +275,6 @@ impl PresetCode {
             per_vertex,
             sticky_q: [0.0; Q_COUNT],
             frame_q: [0.0; Q_COUNT],
-            vertex_fuel: 0,
             frame_motion,
         })
     }
@@ -251,35 +287,18 @@ impl PresetCode {
     }
 
     /// Runs the init code once; the q values it leaves become the sticky q values.
-    pub(crate) fn init(&mut self, inputs: &Inputs, globals: &mut Globals, rng: &mut Rng) {
+    pub(crate) fn init(&mut self, inputs: &Inputs, shared: &mut Shared) {
         self.write_base(inputs);
-        let mut fuel = FRAME_FUEL;
-        self.init.run(&mut Context {
-            pool: &mut self.frame_pool,
-            globals,
-            rng,
-            fuel: &mut fuel,
-        });
+        shared.run_init(&self.init, &mut self.frame_pool);
         self.sticky_q = read_slots(&self.frame_pool, &self.frame_q_slots);
         self.frame_q = self.sticky_q;
     }
 
     /// Runs the per-frame code from the static values and returns the frame's variables.
-    pub(crate) fn run_frame(
-        &mut self,
-        inputs: &Inputs,
-        globals: &mut Globals,
-        rng: &mut Rng,
-    ) -> FrameParams {
+    pub(crate) fn run_frame(&mut self, inputs: &Inputs, shared: &mut Shared) -> FrameParams {
         self.write_base(inputs);
         write_slots(&mut self.frame_pool, &self.frame_q_slots, &self.sticky_q);
-        let mut fuel = FRAME_FUEL;
-        self.per_frame.run(&mut Context {
-            pool: &mut self.frame_pool,
-            globals,
-            rng,
-            fuel: &mut fuel,
-        });
+        shared.run(&self.per_frame, &mut self.frame_pool);
         self.frame_q = read_slots(&self.frame_pool, &self.frame_q_slots);
         let mut params = self.base.clone();
         for (v, slot) in V::ALL.iter().zip(&self.frame_vars) {
@@ -289,7 +308,6 @@ impl PresetCode {
         self.frame_motion = Motion::from_params(&params);
         self.vertex_inputs.write(&mut self.vertex_pool, inputs);
         write_slots(&mut self.vertex_pool, &self.vertex_q_slots, &self.frame_q);
-        self.vertex_fuel = VERTEX_FUEL;
         params
     }
 
@@ -303,8 +321,8 @@ impl PresetCode {
     }
 
     /// Runs the per-vertex code for one mesh point. Call after [`PresetCode::run_frame`].
-    pub(crate) fn vertex(&mut self, xy: [f64; 4], globals: &mut Globals, rng: &mut Rng) -> Motion {
-        if !self.has_per_vertex() || self.vertex_fuel == 0 {
+    pub(crate) fn vertex(&mut self, xy: [f64; 4], shared: &mut Shared) -> Motion {
+        if !self.has_per_vertex() || shared.fuel == 0 {
             return self.frame_motion;
         }
         write_slots(
@@ -313,12 +331,11 @@ impl PresetCode {
             &self.frame_motion.to_array(),
         );
         write_slots(&mut self.vertex_pool, &self.vertex_xy, &xy);
-        self.per_vertex.run(&mut Context {
-            pool: &mut self.vertex_pool,
-            globals,
-            rng,
-            fuel: &mut self.vertex_fuel,
-        });
+        shared.run(&self.per_vertex, &mut self.vertex_pool);
+        if shared.fuel == 0 {
+            // The code may have stopped halfway; keep the frame's motion for this point.
+            return self.frame_motion;
+        }
         let [zoom, zoomexp, rot, warp, cx, cy, dx, dy, sx, sy] =
             read_slots(&self.vertex_pool, &self.vertex_motion);
         Motion {
@@ -361,10 +378,10 @@ mod tests {
     #[test]
     fn per_frame_code_starts_from_the_static_values_each_frame() {
         let mut code = code("zoom=1.1\nper_frame_1=zoom = zoom + 0.1;\n");
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
-        code.init(&inputs(0.0), &mut globals, &mut rng);
+        let mut shared = Shared::new(1);
+        code.init(&inputs(0.0), &mut shared);
         for frame in 0..3 {
-            let params = code.run_frame(&inputs(f64::from(frame)), &mut globals, &mut rng);
+            let params = code.run_frame(&inputs(f64::from(frame)), &mut shared);
             assert!((params.get(V::zoom) - 1.2).abs() < 1e-12);
         }
     }
@@ -372,20 +389,20 @@ mod tests {
     #[test]
     fn user_variables_persist_between_frames() {
         let mut code = code("per_frame_init_1=n = 10;\nper_frame_1=n = n + 1; dx = n;\n");
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
-        code.init(&inputs(0.0), &mut globals, &mut rng);
-        code.run_frame(&inputs(0.0), &mut globals, &mut rng);
-        let params = code.run_frame(&inputs(0.1), &mut globals, &mut rng);
+        let mut shared = Shared::new(1);
+        code.init(&inputs(0.0), &mut shared);
+        code.run_frame(&inputs(0.0), &mut shared);
+        let params = code.run_frame(&inputs(0.1), &mut shared);
         assert_eq!(params.get(V::dx), 12.0);
     }
 
     #[test]
     fn q_values_reset_to_the_init_values_every_frame() {
         let mut code = code("per_frame_init_1=q1 = 5;\nper_frame_1=q1 = q1 + 1; q2 = q2 + 1;\n");
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
-        code.init(&inputs(0.0), &mut globals, &mut rng);
+        let mut shared = Shared::new(1);
+        code.init(&inputs(0.0), &mut shared);
         for _ in 0..3 {
-            code.run_frame(&inputs(0.0), &mut globals, &mut rng);
+            code.run_frame(&inputs(0.0), &mut shared);
             assert_eq!(code.frame_q()[0], 6.0);
             assert_eq!(code.frame_q()[1], 1.0);
         }
@@ -394,11 +411,11 @@ mod tests {
     #[test]
     fn inputs_are_visible_to_equations() {
         let mut code = code("per_frame_1=dx = time + bass*10 + meshx*100 + aspecty*1000;\n");
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
+        let mut shared = Shared::new(1);
         let mut i = inputs(0.5);
         i.levels.bass = 2.0;
-        code.init(&i, &mut globals, &mut rng);
-        let params = code.run_frame(&i, &mut globals, &mut rng);
+        code.init(&i, &mut shared);
+        let params = code.run_frame(&i, &mut shared);
         let expected = 0.5 + 20.0 + 3200.0 + (320.0 / 180.0) * 1000.0;
         assert!((params.get(V::dx) - expected).abs() < 1e-9);
     }
@@ -408,31 +425,27 @@ mod tests {
         let mut code = code(
             "zoom=1\nper_frame_1=q3 = 0.5;\nper_pixel_1=zoom = zoom + rad*q3; q4 = q4 + 1; dx = q4;\n",
         );
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
-        code.init(&inputs(0.0), &mut globals, &mut rng);
-        code.run_frame(&inputs(0.0), &mut globals, &mut rng);
-        let first = code.vertex([0.5, 0.5, 0.0, 0.0], &mut globals, &mut rng);
-        let second = code.vertex([1.0, 1.0, 1.0, 0.0], &mut globals, &mut rng);
+        let mut shared = Shared::new(1);
+        code.init(&inputs(0.0), &mut shared);
+        code.run_frame(&inputs(0.0), &mut shared);
+        let first = code.vertex([0.5, 0.5, 0.0, 0.0], &mut shared);
+        let second = code.vertex([1.0, 1.0, 1.0, 0.0], &mut shared);
         assert_eq!(first.zoom, 1.0);
         assert_eq!(second.zoom, 1.5);
         // Q values carry over from vertex to vertex within a frame.
         assert_eq!((first.dx, second.dx), (1.0, 2.0));
-        code.run_frame(&inputs(0.0), &mut globals, &mut rng);
-        assert_eq!(code.vertex([0.0; 4], &mut globals, &mut rng).dx, 1.0);
+        code.run_frame(&inputs(0.0), &mut shared);
+        assert_eq!(code.vertex([0.0; 4], &mut shared).dx, 1.0);
     }
 
     #[test]
     fn without_per_vertex_code_every_vertex_gets_the_frame_motion() {
         let mut code = code("rot=0.2\n");
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
-        code.init(&inputs(0.0), &mut globals, &mut rng);
-        code.run_frame(&inputs(0.0), &mut globals, &mut rng);
+        let mut shared = Shared::new(1);
+        code.init(&inputs(0.0), &mut shared);
+        code.run_frame(&inputs(0.0), &mut shared);
         assert!(!code.has_per_vertex());
-        assert_eq!(
-            code.vertex([0.3, 0.3, 0.2, 1.0], &mut globals, &mut rng)
-                .rot,
-            0.2
-        );
+        assert_eq!(code.vertex([0.3, 0.3, 0.2, 1.0], &mut shared).rot, 0.2);
     }
 
     #[test]

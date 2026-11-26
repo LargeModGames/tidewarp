@@ -1,8 +1,7 @@
 //! The warp mesh: where each pixel of the new frame comes from in the previous one.
 
 use crate::canvas::Canvas;
-use crate::eel::{Globals, Rng};
-use crate::equations::{Motion, PresetCode};
+use crate::equations::{Motion, PresetCode, Shared};
 
 /// `rot = 1` turns the image by this many radians per step.
 const ROT_SCALE: f64 = 0.1;
@@ -69,8 +68,7 @@ impl Mesh {
     pub(crate) fn compute(
         &mut self,
         code: &mut PresetCode,
-        globals: &mut Globals,
-        rng: &mut Rng,
+        shared: &mut Shared,
         clock: WarpClock,
         aspect: [f64; 2],
     ) {
@@ -80,7 +78,7 @@ impl Mesh {
                 let (du, dv) = (x - 0.5, 0.5 - y);
                 let rad = (du * du + dv * dv).sqrt() / std::f64::consts::FRAC_1_SQRT_2;
                 let ang = dv.atan2(du).rem_euclid(std::f64::consts::TAU);
-                let motion = code.vertex([x, y, rad, ang], globals, rng);
+                let motion = code.vertex([x, y, rad, ang], shared);
                 self.source[row * (self.cols + 1) + col] =
                     source_point([x, y], rad, motion, clock, aspect);
             }
@@ -336,7 +334,7 @@ mod tests {
     fn scale_motion_zero_removes_all_motion() {
         let preset = Preset::parse("zoom=1.2\nrot=0.5\n").unwrap();
         let mut code = PresetCode::compile(&preset).unwrap();
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
+        let mut shared = Shared::new(1);
         let inputs = Inputs {
             time: 0.0,
             fps: 30.0,
@@ -348,10 +346,10 @@ mod tests {
             pixels_x: 64.0,
             pixels_y: 64.0,
         };
-        code.init(&inputs, &mut globals, &mut rng);
-        code.run_frame(&inputs, &mut globals, &mut rng);
+        code.init(&inputs, &mut shared);
+        code.run_frame(&inputs, &mut shared);
         let mut mesh = Mesh::new(4, 4);
-        mesh.compute(&mut code, &mut globals, &mut rng, CLOCK, [1.0, 1.0]);
+        mesh.compute(&mut code, &mut shared, CLOCK, [1.0, 1.0]);
         assert!(mesh.displacements().any(|d| d[0].abs() > 1e-6));
         mesh.scale_motion(0.0);
         assert!(
@@ -364,7 +362,7 @@ mod tests {
     fn vertex_inputs_match_the_guide() {
         let preset = Preset::parse("warp=0\nper_pixel_1=dx = rad; dy = ang;\n").unwrap();
         let mut code = PresetCode::compile(&preset).unwrap();
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
+        let mut shared = Shared::new(1);
         let inputs = Inputs {
             time: 0.0,
             fps: 30.0,
@@ -376,10 +374,10 @@ mod tests {
             pixels_x: 10.0,
             pixels_y: 10.0,
         };
-        code.init(&inputs, &mut globals, &mut rng);
-        code.run_frame(&inputs, &mut globals, &mut rng);
+        code.init(&inputs, &mut shared);
+        code.run_frame(&inputs, &mut shared);
         let mut mesh = Mesh::new(2, 2);
-        mesh.compute(&mut code, &mut globals, &mut rng, CLOCK, [1.0, 1.0]);
+        mesh.compute(&mut code, &mut shared, CLOCK, [1.0, 1.0]);
         // The top-middle point: rad 0.707 (the middle of an edge) and ang pi/2 (above the center).
         let top = mesh.source(1, 0);
         let expected_rad = 0.5 / std::f64::consts::FRAC_1_SQRT_2;

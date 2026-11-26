@@ -9,8 +9,7 @@ use crate::composite::{composite, write_rgba};
 use crate::custom_shape::ShapeRuntime;
 use crate::custom_wave::{WaveData, WaveRuntime};
 use crate::decor::{borders, darken_center, motion_vectors};
-use crate::eel::{Globals, Rng};
-use crate::equations::{CodeError, Inputs, PresetCode};
+use crate::equations::{CodeError, Inputs, PresetCode, STEP_FUEL, Shared};
 use crate::preset::{CUSTOM_SLOTS, ParseError, Preset};
 use crate::vars::{FrameParams, Settings, V};
 use crate::warp::{Mesh, WarpClock};
@@ -20,6 +19,8 @@ use crate::waves::{WaveInput, draw_builtin};
 pub const STEP_SECONDS: f64 = 1.0 / 30.0;
 /// At most this many steps run in one call, so a long pause does not stall the host.
 const MAX_STEPS_PER_RENDER: u32 = 4;
+/// Custom shapes may test this many times the canvas area in pixels per step, all together.
+const SHAPE_PIXELS_PER_AREA: u64 = 16;
 
 /// Engine settings.
 #[derive(Debug, Clone, PartialEq)]
@@ -176,22 +177,23 @@ impl Instance {
         }
     }
 
-    fn init(&mut self, inputs: &Inputs, globals: &mut Globals, rng: &mut Rng) {
+    fn init(&mut self, inputs: &Inputs, shared: &mut Shared) {
         let t = &mut self.template;
-        t.code.init(inputs, globals, rng);
+        t.code.init(inputs, shared);
         let q = *t.code.frame_q();
         for wave in t.waves.iter_mut().flatten() {
-            wave.init(inputs, &q, globals, rng);
+            wave.init(inputs, &q, shared);
         }
         for shape in t.shapes.iter_mut().flatten() {
-            shape.init(inputs, &q, globals, rng);
+            shape.init(inputs, &q, shared);
         }
     }
 
-    fn step(&mut self, input: &StepInput<'_>, globals: &mut Globals, rng: &mut Rng) {
+    fn step(&mut self, input: &StepInput<'_>, shared: &mut Shared) {
         let inputs = &input.inputs;
         let t = &mut self.template;
-        self.params = t.code.run_frame(inputs, globals, rng);
+        shared.fuel = STEP_FUEL;
+        self.params = t.code.run_frame(inputs, shared);
         let (w, h) = (self.canvas.width() as f64, self.canvas.height() as f64);
         let side = w.min(h);
         let clock = WarpClock {
@@ -200,7 +202,7 @@ impl Instance {
             scale: t.settings.warp_scale,
         };
         let aspect = [w / side, h / side];
-        self.mesh.compute(&mut t.code, globals, rng, clock, aspect);
+        self.mesh.compute(&mut t.code, shared, clock, aspect);
         self.motion_scale = self
             .motion
             .apply(&mut self.mesh, aspect, inputs.fps, input.comfort);
@@ -233,10 +235,18 @@ impl Instance {
             spectrum: input.spectrum,
         };
         for wave in t.waves.iter_mut().flatten() {
-            wave.draw(&mut self.canvas, inputs, &q, &data, globals, rng);
+            wave.draw(&mut self.canvas, inputs, &q, &data, shared);
         }
+        let mut pixels = SHAPE_PIXELS_PER_AREA * (w * h) as u64;
         for shape in t.shapes.iter_mut().flatten() {
-            shape.draw(&mut self.canvas, &self.previous, inputs, &q, globals, rng);
+            shape.draw(
+                &mut self.canvas,
+                &self.previous,
+                inputs,
+                &q,
+                shared,
+                &mut pixels,
+            );
         }
         motion_vectors(&mut self.canvas, &self.params, &self.mesh);
         borders(&mut self.canvas, &self.params);
@@ -247,8 +257,7 @@ impl Instance {
 pub struct Engine {
     config: Config,
     audio: Audio,
-    globals: Globals,
-    rng: Rng,
+    shared: Shared,
     templates: Vec<Template>,
     active: Option<Instance>,
     /// The preset being faded out, with the blend's elapsed and total seconds.
@@ -285,10 +294,9 @@ impl Engine {
             ..config
         };
         Engine {
-            rng: Rng::new(config.seed),
+            shared: Shared::new(config.seed),
             config,
             audio: Audio::default(),
-            globals: Globals::default(),
             templates: Vec::new(),
             active: None,
             fading: None,
@@ -354,7 +362,7 @@ impl Engine {
             .ok_or(Error::UnknownPreset)?;
         let mut instance = Instance::new(template, &self.config);
         let inputs = self.inputs();
-        instance.init(&inputs, &mut self.globals, &mut self.rng);
+        instance.init(&inputs, &mut self.shared);
         let old = self.active.replace(instance);
         self.fading = match (transition, old) {
             (Transition::Blend(seconds), Some(old)) if seconds > 0.0 && seconds.is_finite() => {
@@ -412,10 +420,10 @@ impl Engine {
             comfort: self.config.comfort,
         };
         if let Some(active) = self.active.as_mut() {
-            active.step(&input, &mut self.globals, &mut self.rng);
+            active.step(&input, &mut self.shared);
         }
         if let Some((old, elapsed, total)) = self.fading.as_mut() {
-            old.step(&input, &mut self.globals, &mut self.rng);
+            old.step(&input, &mut self.shared);
             *elapsed += STEP_SECONDS;
             if *elapsed >= *total {
                 self.fading = None;

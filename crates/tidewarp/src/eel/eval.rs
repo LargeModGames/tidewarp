@@ -545,6 +545,10 @@ fn eval(node: &Node, ctx: &mut Context<'_>) -> f64 {
         }
         Node::Assign(op, target, value) => {
             let value = eval(value, ctx);
+            // A value cut short by the fuel running out is not written.
+            if *ctx.fuel == 0 {
+                return 0.0;
+            }
             assign(target, *op, value, ctx)
         }
         Node::Call1(f, x) => {
@@ -608,18 +612,28 @@ fn assign(target: &Target, op: Option<BinOp>, value: f64, ctx: &mut Context<'_>)
         }
         Target::Megabuf(i) => {
             let i = eval(i, ctx);
+            if *ctx.fuel == 0 {
+                return 0.0;
+            }
             let new = combine(ctx.pool.megabuf.get(i));
             ctx.pool.megabuf.set(i, new);
             new
         }
         Target::Gmegabuf(i) => {
             let i = eval(i, ctx);
+            if *ctx.fuel == 0 {
+                return 0.0;
+            }
             let new = combine(ctx.globals.gmegabuf.get(i));
             ctx.globals.gmegabuf.set(i, new);
             new
         }
         Target::Ternary(c, t, e) => {
-            if truthy(eval(c, ctx)) {
+            let condition = truthy(eval(c, ctx));
+            if *ctx.fuel == 0 {
+                return 0.0;
+            }
+            if condition {
                 assign(t, op, value, ctx)
             } else {
                 assign(e, op, value, ctx)
@@ -836,6 +850,15 @@ mod tests {
         let mut env = Env::new();
         env.run_with_fuel("j = 0; loop(1000000, j += 1)", 1000);
         assert!(env.var("j") < 1000.0);
+    }
+
+    #[test]
+    fn a_value_cut_short_by_the_fuel_is_not_written() {
+        let mut env = Env::new();
+        env.run("x = 5");
+        // The fuel runs out inside the sum, before the assignment completes.
+        env.run_with_fuel("x = 1 + 2 + 3 + 4 + 5 + 6", 4);
+        assert_eq!(env.var("x"), 5.0);
     }
 
     #[test]

@@ -2,17 +2,15 @@
 
 use crate::canvas::Canvas;
 use crate::custom_wave::T_COUNT;
-use crate::eel::{Context, Globals, Pool, Program, Rng};
+use crate::eel::{Pool, Program};
 use crate::equations::{
-    CodeError, FRAME_FUEL, InputSlots, Inputs, Q_COUNT, compile, numbered_slots, read_slots,
+    CodeError, InputSlots, Inputs, Q_COUNT, Shared, compile, numbered_slots, read_slots,
     write_slots,
 };
 use crate::preset::CustomShape;
-use crate::raster::{Paint, blend, line_weight, polyline, to_pixels, triangle};
+use crate::raster::{Paint, blend, line_weight, polyline, spend_pixels, to_pixels, triangle};
 
 const MAX_INSTANCES: usize = 1024;
-/// Evaluation steps for all instances of one shape in one frame.
-const SHAPE_FUEL: u64 = FRAME_FUEL * 4;
 
 /// The shape variables, in the order of [`SHAPE_VARS`].
 #[derive(Debug, Clone, Copy)]
@@ -126,52 +124,40 @@ impl ShapeRuntime {
     }
 
     /// Runs the init code once, with the q values the preset's init code left.
-    pub(crate) fn init(
-        &mut self,
-        inputs: &Inputs,
-        q: &[f64; Q_COUNT],
-        globals: &mut Globals,
-        rng: &mut Rng,
-    ) {
+    pub(crate) fn init(&mut self, inputs: &Inputs, q: &[f64; Q_COUNT], shared: &mut Shared) {
         self.inputs.write(&mut self.pool, inputs);
         write_slots(&mut self.pool, &self.vars, &self.base);
         write_slots(&mut self.pool, &self.q, q);
-        let mut fuel = FRAME_FUEL;
-        self.init.run(&mut Context {
-            pool: &mut self.pool,
-            globals,
-            rng,
-            fuel: &mut fuel,
-        });
+        self.pool.set(self.num_inst, self.instances as f64);
+        self.pool.set(self.instance, 0.0);
+        shared.run_init(&self.init, &mut self.pool);
         self.sticky_t = read_slots(&self.pool, &self.t);
     }
 
-    /// Runs the per-frame code once per instance and draws each instance.
+    /// Runs the per-frame code once per instance and draws each instance. It stops when
+    /// the step's fuel or the pixel budget `pixels` runs out.
     pub(crate) fn draw(
         &mut self,
         canvas: &mut Canvas,
         previous: &Canvas,
         inputs: &Inputs,
         q: &[f64; Q_COUNT],
-        globals: &mut Globals,
-        rng: &mut Rng,
+        shared: &mut Shared,
+        pixels: &mut u64,
     ) {
         self.inputs.write(&mut self.pool, inputs);
         self.pool.set(self.num_inst, self.instances as f64);
-        let mut fuel = SHAPE_FUEL;
         for instance in 0..self.instances {
             write_slots(&mut self.pool, &self.vars, &self.base);
             write_slots(&mut self.pool, &self.q, q);
             write_slots(&mut self.pool, &self.t, &self.sticky_t);
             self.pool.set(self.instance, instance as f64);
-            self.per_frame.run(&mut Context {
-                pool: &mut self.pool,
-                globals,
-                rng,
-                fuel: &mut fuel,
-            });
+            shared.run(&self.per_frame, &mut self.pool);
+            if shared.fuel == 0 || *pixels == 0 {
+                return;
+            }
             let values = read_slots(&self.pool, &self.vars);
-            draw_shape(canvas, previous, &values);
+            draw_shape(canvas, previous, &values, pixels);
         }
     }
 }
@@ -185,7 +171,7 @@ fn paint(values: &[f64; 22], channels: [S; 4], additive: bool) -> Paint {
     }
 }
 
-fn draw_shape(canvas: &mut Canvas, previous: &Canvas, v: &[f64; 22]) {
+fn draw_shape(canvas: &mut Canvas, previous: &Canvas, v: &[f64; 22], pixels: &mut u64) {
     let get = |s: S| v[s as usize];
     let sides = get(S::Sides).clamp(3.0, 100.0).floor() as usize;
     let additive = get(S::Additive) != 0.0;
@@ -235,6 +221,7 @@ fn draw_shape(canvas: &mut Canvas, previous: &Canvas, v: &[f64; 22]) {
                         (pair[0], uv(pair[0]), rim_paint),
                         (pair[1], uv(pair[1]), rim_paint),
                     ],
+                    pixels,
                 );
             } else {
                 triangle(
@@ -244,6 +231,7 @@ fn draw_shape(canvas: &mut Canvas, previous: &Canvas, v: &[f64; 22]) {
                         (pair[0], rim_paint),
                         (pair[1], rim_paint),
                     ],
+                    pixels,
                 );
             }
         }
@@ -259,16 +247,16 @@ fn textured_triangle(
     canvas: &mut Canvas,
     previous: &Canvas,
     corners: [([f32; 2], [f32; 2], Paint); 3],
+    pixels: &mut u64,
 ) {
     let [(a, ua, pa), (b, ub, pb), (c, uc, pc)] = corners;
     let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
     if area.abs() < 1e-6 || !area.is_finite() {
         return;
     }
-    let min_x = a[0].min(b[0]).min(c[0]).floor().max(0.0) as i64;
-    let max_x = a[0].max(b[0]).max(c[0]).ceil().min(canvas.width() as f32) as i64;
-    let min_y = a[1].min(b[1]).min(c[1]).floor().max(0.0) as i64;
-    let max_y = a[1].max(b[1]).max(c[1]).ceil().min(canvas.height() as f32) as i64;
+    let Some([min_x, max_x, min_y, max_y]) = spend_pixels(canvas, [a, b, c], pixels) else {
+        return;
+    };
     for y in min_y..max_y {
         for x in min_x..max_x {
             let p = [x as f32 + 0.5, y as f32 + 0.5];
@@ -322,17 +310,48 @@ mod tests {
 
     fn draw(shape: &mut ShapeRuntime, previous: &Canvas) -> Canvas {
         let mut canvas = Canvas::new(100, 100);
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
-        shape.init(&inputs(), &[0.0; Q_COUNT], &mut globals, &mut rng);
+        let mut shared = Shared::new(1);
+        shape.init(&inputs(), &[0.0; Q_COUNT], &mut shared);
         shape.draw(
             &mut canvas,
             previous,
             &inputs(),
             &[0.0; Q_COUNT],
-            &mut globals,
-            &mut rng,
+            &mut shared,
+            &mut { u64::MAX },
         );
         canvas
+    }
+
+    #[test]
+    fn huge_instanced_shapes_stop_at_the_pixel_budget() {
+        let mut s = shape(
+            "shapecode_0_num_inst=1024\nshapecode_0_sides=100\nshapecode_0_rad=5\nshapecode_0_a2=1\n",
+        );
+        let mut canvas = Canvas::new(100, 100);
+        let mut shared = Shared::new(1);
+        let mut pixels = 16 * 100 * 100;
+        let start = std::time::Instant::now();
+        s.draw(
+            &mut canvas,
+            &Canvas::new(100, 100),
+            &inputs(),
+            &[0.0; Q_COUNT],
+            &mut shared,
+            &mut pixels,
+        );
+        assert_eq!(pixels, 0);
+        assert!(start.elapsed().as_secs() < 2);
+    }
+
+    #[test]
+    fn init_code_sees_num_inst() {
+        let mut s = shape(
+            "shapecode_0_num_inst=7\nshape_0_init1=t1 = num_inst;\nshape_0_per_frame1=seen = t1;\n",
+        );
+        draw(&mut s, &Canvas::new(10, 10));
+        let seen = s.pool.slot("seen");
+        assert_eq!(s.pool.get(seen), 7.0);
     }
 
     #[test]

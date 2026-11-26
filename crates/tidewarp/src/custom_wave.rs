@@ -2,9 +2,9 @@
 
 use crate::audio::SPECTRUM_BINS;
 use crate::canvas::Canvas;
-use crate::eel::{Context, Globals, Pool, Program, Rng};
+use crate::eel::{Pool, Program};
 use crate::equations::{
-    CodeError, FRAME_FUEL, InputSlots, Inputs, Q_COUNT, compile, numbered_slots, read_slots,
+    CodeError, InputSlots, Inputs, Q_COUNT, Shared, compile, numbered_slots, read_slots,
     write_slots,
 };
 use crate::preset::CustomWave;
@@ -12,8 +12,6 @@ use crate::raster::{Paint, dot, line_weight, polyline, to_pixels};
 
 pub(crate) const T_COUNT: usize = 8;
 const MAX_SAMPLES: usize = 512;
-/// Evaluation steps for all per-point runs of one wave in one frame.
-const POINT_FUEL: u64 = 1 << 22;
 /// A full-scale sample moves a default point this far, in screen units.
 const DEFAULT_AMPLITUDE: f64 = 0.25;
 
@@ -124,50 +122,41 @@ impl WaveRuntime {
     }
 
     /// Runs the init code once, with the q values the preset's init code left.
-    pub(crate) fn init(
-        &mut self,
-        inputs: &Inputs,
-        q: &[f64; Q_COUNT],
-        globals: &mut Globals,
-        rng: &mut Rng,
-    ) {
+    /// Writes the inputs, q values and the wave's settings into the frame pool.
+    fn write_base(&mut self, inputs: &Inputs, q: &[f64; Q_COUNT]) {
         self.frame_inputs.write(&mut self.frame_pool, inputs);
+        for (slot, value) in self.frame_color.iter().zip(self.settings.color) {
+            self.frame_pool.set(*slot, value);
+        }
+        self.frame_pool
+            .set(self.frame_samples, self.settings.samples);
         write_slots(&mut self.frame_pool, &self.frame_q, q);
-        let mut fuel = FRAME_FUEL;
-        self.init.run(&mut Context {
-            pool: &mut self.frame_pool,
-            globals,
-            rng,
-            fuel: &mut fuel,
-        });
+    }
+
+    /// Runs the init code once, with the q values the preset's init code left.
+    pub(crate) fn init(&mut self, inputs: &Inputs, q: &[f64; Q_COUNT], shared: &mut Shared) {
+        self.write_base(inputs, q);
+        shared.run_init(&self.init, &mut self.frame_pool);
         self.sticky_t = read_slots(&self.frame_pool, &self.frame_t);
     }
 
-    /// Runs the per-frame and per-point code and draws the wave.
+    /// Runs the per-frame and per-point code and draws the wave. When the step's fuel runs
+    /// out, it draws only the points computed so far.
     pub(crate) fn draw(
         &mut self,
         canvas: &mut Canvas,
         inputs: &Inputs,
         q: &[f64; Q_COUNT],
         data: &WaveData<'_>,
-        globals: &mut Globals,
-        rng: &mut Rng,
+        shared: &mut Shared,
     ) {
         let s = self.settings;
-        self.frame_inputs.write(&mut self.frame_pool, inputs);
-        for (slot, value) in self.frame_color.iter().zip(s.color) {
-            self.frame_pool.set(*slot, value);
-        }
-        self.frame_pool.set(self.frame_samples, s.samples);
-        write_slots(&mut self.frame_pool, &self.frame_q, q);
+        self.write_base(inputs, q);
         write_slots(&mut self.frame_pool, &self.frame_t, &self.sticky_t);
-        let mut fuel = FRAME_FUEL;
-        self.per_frame.run(&mut Context {
-            pool: &mut self.frame_pool,
-            globals,
-            rng,
-            fuel: &mut fuel,
-        });
+        shared.run(&self.per_frame, &mut self.frame_pool);
+        if shared.fuel == 0 {
+            return;
+        }
         let color = self.frame_color.map(|slot| self.frame_pool.get(slot));
         let count = self
             .frame_pool
@@ -184,7 +173,6 @@ impl WaveRuntime {
         write_slots(&mut self.point_pool, &self.point_q, &frame_q);
         write_slots(&mut self.point_pool, &self.point_t, &frame_t);
 
-        let mut fuel = POINT_FUEL;
         let weight = line_weight(canvas);
         let mut points = Vec::with_capacity(count);
         for i in 0..count {
@@ -202,12 +190,10 @@ impl WaveRuntime {
             ];
             write_slots(&mut self.point_pool, &self.point_vars, &defaults);
             if !self.per_point.is_empty() {
-                self.per_point.run(&mut Context {
-                    pool: &mut self.point_pool,
-                    globals,
-                    rng,
-                    fuel: &mut fuel,
-                });
+                shared.run(&self.per_point, &mut self.point_pool);
+                if shared.fuel == 0 {
+                    break;
+                }
             }
             let [x, y, _, _, _, r, g, b, a] = read_slots(&self.point_pool, &self.point_vars);
             let paint = Paint {
@@ -325,15 +311,8 @@ mod tests {
             spectrum: &spectrum,
         };
         let mut canvas = Canvas::new(64, 64);
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
-        wave.draw(
-            &mut canvas,
-            &inputs(),
-            &[0.0; Q_COUNT],
-            &data,
-            &mut globals,
-            &mut rng,
-        );
+        let mut shared = Shared::new(1);
+        wave.draw(&mut canvas, &inputs(), &[0.0; Q_COUNT], &data, &mut shared);
         assert!((0..60).all(|x| canvas.get(x, 32)[0] > 0.0));
     }
 
@@ -348,15 +327,8 @@ mod tests {
             spectrum: &spectrum,
         };
         let mut canvas = Canvas::new(64, 64);
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
-        wave.draw(
-            &mut canvas,
-            &inputs(),
-            &[0.0; Q_COUNT],
-            &data,
-            &mut globals,
-            &mut rng,
-        );
+        let mut shared = Shared::new(1);
+        wave.draw(&mut canvas, &inputs(), &[0.0; Q_COUNT], &data, &mut shared);
         assert!((1..60).all(|y| canvas.get(16, y)[0] > 0.0));
         assert_eq!(
             lit(&canvas),
@@ -373,8 +345,8 @@ mod tests {
              wave_0_per_frame1=t2 = t1 + 0.1; t1 = 0;\n\
              wave_0_per_point1=x = t2; y = 0.5;\n",
         );
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
-        wave.init(&inputs(), &[0.0; Q_COUNT], &mut globals, &mut rng);
+        let mut shared = Shared::new(1);
+        wave.init(&inputs(), &[0.0; Q_COUNT], &mut shared);
         let (samples, spectrum) = data();
         let data = WaveData {
             left: &samples,
@@ -383,14 +355,7 @@ mod tests {
         };
         for _ in 0..2 {
             let mut canvas = Canvas::new(100, 100);
-            wave.draw(
-                &mut canvas,
-                &inputs(),
-                &[0.0; Q_COUNT],
-                &data,
-                &mut globals,
-                &mut rng,
-            );
+            wave.draw(&mut canvas, &inputs(), &[0.0; Q_COUNT], &data, &mut shared);
             // t1 resets to its init value each frame, so the wave stays at x = 0.85.
             assert!(canvas.get(85, 50)[0] > 0.0);
         }
@@ -406,12 +371,12 @@ mod tests {
             spectrum: &spectrum,
         };
         let mut q = [0.0; Q_COUNT];
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
+        let mut shared = Shared::new(1);
         let mut canvas = Canvas::new(32, 32);
-        wave.draw(&mut canvas, &inputs(), &q, &data, &mut globals, &mut rng);
+        wave.draw(&mut canvas, &inputs(), &q, &data, &mut shared);
         assert_eq!(lit(&canvas), 0);
         q[2] = 1.0;
-        wave.draw(&mut canvas, &inputs(), &q, &data, &mut globals, &mut rng);
+        wave.draw(&mut canvas, &inputs(), &q, &data, &mut shared);
         assert!(lit(&canvas) > 0);
     }
 
@@ -427,15 +392,8 @@ mod tests {
             spectrum: &spectrum,
         };
         let mut canvas = Canvas::new(50, 50);
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
-        wave.draw(
-            &mut canvas,
-            &inputs(),
-            &[0.0; Q_COUNT],
-            &data,
-            &mut globals,
-            &mut rng,
-        );
+        let mut shared = Shared::new(1);
+        wave.draw(&mut canvas, &inputs(), &[0.0; Q_COUNT], &data, &mut shared);
         // y = 0.8 is about ten pixels below the top.
         assert!(canvas.get(25, 9)[0] > 0.0 || canvas.get(25, 10)[0] > 0.0);
     }
@@ -450,15 +408,8 @@ mod tests {
             spectrum: &spectrum,
         };
         let mut canvas = Canvas::new(32, 32);
-        let (mut globals, mut rng) = (Globals::default(), Rng::new(1));
-        wave.draw(
-            &mut canvas,
-            &inputs(),
-            &[0.0; Q_COUNT],
-            &data,
-            &mut globals,
-            &mut rng,
-        );
+        let mut shared = Shared::new(1);
+        wave.draw(&mut canvas, &inputs(), &[0.0; Q_COUNT], &data, &mut shared);
         assert_eq!(lit(&canvas), 0);
     }
 }

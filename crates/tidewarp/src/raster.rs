@@ -93,19 +93,70 @@ pub(crate) fn line(
         return;
     }
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let limit = (canvas.width() + canvas.height()) as f32 * 4.0;
-    let steps = dx.abs().max(dy.abs()).ceil().clamp(1.0, limit) as usize;
+    let Some((t0, t1)) = clip(a, [dx, dy], canvas) else {
+        return;
+    };
+    let (start, length) = ([a[0] + dx * t0, a[1] + dy * t0], t1 - t0);
+    let steps = ((dx.abs().max(dy.abs()) * length).ceil() as usize).max(1);
     let mut last = None;
     for i in 0..steps {
-        let t = i as f32 / steps as f32;
-        let p = [a[0] + dx * t, a[1] + dy * t];
+        let s = i as f32 / steps as f32;
+        let p = [start[0] + dx * length * s, start[1] + dy * length * s];
         let pixel = (p[0].floor() as i64, p[1].floor() as i64);
         if last == Some(pixel) {
             continue;
         }
         last = Some(pixel);
-        dot(canvas, p, pa.lerp(pb, t), thick);
+        dot(canvas, p, pa.lerp(pb, t0 + length * s), thick);
     }
+}
+
+/// Clips the segment `a + t * d`, `t` in `[0, 1]`, to the canvas plus a two-pixel margin
+/// (Liang-Barsky). Returns the visible range of `t`, or `None` when nothing is visible.
+fn clip(a: [f32; 2], d: [f32; 2], canvas: &Canvas) -> Option<(f32, f32)> {
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    let limits = [
+        (-d[0], a[0] + 2.0),
+        (d[0], canvas.width() as f32 + 2.0 - a[0]),
+        (-d[1], a[1] + 2.0),
+        (d[1], canvas.height() as f32 + 2.0 - a[1]),
+    ];
+    for (p, q) in limits {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+    }
+    (t0 <= t1).then_some((t0, t1))
+}
+
+/// Charges the bounding box of a triangle, clipped to the canvas, against `pixels`.
+/// Returns the box as `[min_x, max_x, min_y, max_y]`, or `None` when the budget is spent.
+pub(crate) fn spend_pixels(
+    canvas: &Canvas,
+    corners: [[f32; 2]; 3],
+    pixels: &mut u64,
+) -> Option<[i64; 4]> {
+    let [a, b, c] = corners;
+    let min_x = a[0].min(b[0]).min(c[0]).floor().max(0.0) as i64;
+    let max_x = a[0].max(b[0]).max(c[0]).ceil().min(canvas.width() as f32) as i64;
+    let min_y = a[1].min(b[1]).min(c[1]).floor().max(0.0) as i64;
+    let max_y = a[1].max(b[1]).max(c[1]).ceil().min(canvas.height() as f32) as i64;
+    let area = (max_x - min_x).max(0) as u64 * (max_y - min_y).max(0) as u64;
+    if area > *pixels {
+        *pixels = 0;
+        return None;
+    }
+    *pixels -= area;
+    Some([min_x, max_x, min_y, max_y])
 }
 
 /// A connected line through `points`, each with its own paint.
@@ -118,8 +169,9 @@ pub(crate) fn polyline(canvas: &mut Canvas, points: &[([f32; 2], Paint)], thick:
     }
 }
 
-/// A filled triangle with paint interpolated between its corners.
-pub(crate) fn triangle(canvas: &mut Canvas, corners: [([f32; 2], Paint); 3]) {
+/// A filled triangle with paint interpolated between its corners. Its bounding box is
+/// charged against the pixel budget `pixels`.
+pub(crate) fn triangle(canvas: &mut Canvas, corners: [([f32; 2], Paint); 3], pixels: &mut u64) {
     let [(a, pa), (b, pb), (c, pc)] = corners;
     if !(a.iter().chain(&b).chain(&c).all(|v| v.is_finite())) {
         return;
@@ -128,10 +180,9 @@ pub(crate) fn triangle(canvas: &mut Canvas, corners: [([f32; 2], Paint); 3]) {
     if area.abs() < 1e-6 {
         return;
     }
-    let min_x = a[0].min(b[0]).min(c[0]).floor().max(0.0) as i64;
-    let max_x = a[0].max(b[0]).max(c[0]).ceil().min(canvas.width() as f32) as i64;
-    let min_y = a[1].min(b[1]).min(c[1]).floor().max(0.0) as i64;
-    let max_y = a[1].max(b[1]).max(c[1]).ceil().min(canvas.height() as f32) as i64;
+    let Some([min_x, max_x, min_y, max_y]) = spend_pixels(canvas, [a, b, c], pixels) else {
+        return;
+    };
     for y in min_y..max_y {
         for x in min_x..max_x {
             let p = [x as f32 + 0.5, y as f32 + 0.5];
@@ -259,10 +310,40 @@ mod tests {
         triangle(
             &mut canvas,
             [([0.0, 0.0], red), ([20.0, 0.0], blue), ([0.0, 20.0], red)],
+            &mut { u64::MAX },
         );
         assert!(canvas.get(1, 1)[0] > 0.8);
         assert!(canvas.get(17, 1)[2] > 0.8);
         assert_eq!(canvas.get(18, 18), [0.0; 3]);
+    }
+
+    #[test]
+    fn triangles_stop_when_the_pixel_budget_is_spent() {
+        let mut canvas = Canvas::new(20, 20);
+        let corners = [
+            ([0.0, 0.0], WHITE),
+            ([20.0, 0.0], WHITE),
+            ([0.0, 20.0], WHITE),
+        ];
+        let mut pixels = 300;
+        triangle(&mut canvas, corners, &mut pixels);
+        assert_eq!(pixels, 0);
+        assert_eq!(canvas.get(1, 1), [0.0; 3]);
+        let mut pixels = 400;
+        triangle(&mut canvas, corners, &mut pixels);
+        assert_eq!(pixels, 0);
+        assert_eq!(canvas.get(1, 1), [1.0; 3]);
+    }
+
+    #[test]
+    fn long_lines_are_clipped_without_gaps() {
+        let mut canvas = Canvas::new(20, 20);
+        // A line from far off screen across row 10: every visible pixel is drawn.
+        line(&mut canvas, [-1e6, 10.5], [1e6, 10.5], WHITE, WHITE, false);
+        assert!((0..20).all(|x| canvas.get(x, 10)[0] == 1.0));
+        let mut off = Canvas::new(20, 20);
+        line(&mut off, [-1e6, -50.0], [1e6, -50.0], WHITE, WHITE, false);
+        assert!(off.pixels().iter().all(|p| *p == [0.0; 3]));
     }
 
     #[test]
