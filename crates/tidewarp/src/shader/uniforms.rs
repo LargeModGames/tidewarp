@@ -5,7 +5,6 @@ use wgslift::reflection::UniformBuffer;
 use super::NoiseKind;
 
 /// Every per-frame value a MilkDrop shader can read.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct FrameValues {
     pub(crate) time: f32,
@@ -47,7 +46,6 @@ const ROT_FAMILIES: [&str; 6] = ["s", "d", "f", "vf", "uf", "rand"];
 ///
 /// A WGSL `matRxC` stores each HLSL row as a column, every column padded to 16
 /// bytes, or 8 for two components.
-#[allow(dead_code)]
 pub(crate) fn write_uniforms(
     buffer: &UniformBuffer,
     values: &FrameValues,

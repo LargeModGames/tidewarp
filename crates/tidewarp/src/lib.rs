@@ -38,6 +38,8 @@ mod engine;
 mod equations;
 #[cfg(feature = "gpu")]
 mod gpu;
+#[cfg(feature = "gpu")]
+mod gpu_run;
 mod preset;
 pub mod presets;
 mod raster;

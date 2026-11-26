@@ -15,6 +15,11 @@ use crate::preset::{CUSTOM_SLOTS, ParseError, Preset};
 use crate::vars::{FrameParams, Settings, V};
 use crate::warp::{Mesh, WarpClock};
 use crate::waves::{WaveInput, draw_builtin};
+#[cfg(feature = "gpu")]
+use crate::{
+    gpu::Gpu,
+    gpu_run::{GpuRun, GpuStep, Shaders},
+};
 
 /// The simulation advances in steps of this many seconds, whatever the frame rate.
 pub const STEP_SECONDS: f64 = 1.0 / 30.0;
@@ -103,6 +108,10 @@ pub enum Error {
     UnknownPreset,
     /// The pixel buffer is smaller than the image, or the stride is shorter than a row.
     BufferTooSmall,
+    /// A preset shader did not translate to WGSL.
+    Shader(String),
+    /// The GPU could not be opened, or rejected a preset's shaders.
+    Gpu(String),
 }
 
 impl fmt::Display for Error {
@@ -115,6 +124,8 @@ impl fmt::Display for Error {
             }
             Error::UnknownPreset => write!(f, "no preset with this id is loaded"),
             Error::BufferTooSmall => write!(f, "pixel buffer is too small for the image"),
+            Error::Shader(message) => write!(f, "preset shader error: {message}"),
+            Error::Gpu(message) => write!(f, "GPU error: {message}"),
         }
     }
 }
@@ -143,10 +154,12 @@ struct Template {
     waves: [Option<WaveRuntime>; CUSTOM_SLOTS],
     shapes: [Option<ShapeRuntime>; CUSTOM_SLOTS],
     settings: Settings,
+    #[cfg(feature = "gpu")]
+    shaders: Shaders,
 }
 
 /// A running preset with its own feedback image.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Instance {
     id: PresetId,
     template: Template,
@@ -158,6 +171,9 @@ struct Instance {
     draw: DrawList,
     motion: MotionLimiter,
     motion_scale: f64,
+    /// The GPU side of the preset, on an engine made with `Engine::with_gpu`.
+    #[cfg(feature = "gpu")]
+    gpu: Option<GpuRun>,
 }
 
 /// Audio, timing and comfort settings shared by all running presets during one step.
@@ -167,9 +183,29 @@ struct StepInput<'a> {
     right: &'a [f32],
     spectrum: &'a [f32],
     comfort: ComfortMode,
+    #[cfg(feature = "gpu")]
+    gpu: Option<&'a Gpu>,
+}
+
+/// Where the display pass runs.
+struct Backend<'a> {
+    #[cfg(feature = "gpu")]
+    gpu: Option<&'a Gpu>,
+    _life: std::marker::PhantomData<&'a ()>,
 }
 
 impl Instance {
+    /// The display pass into `out`, one color per pixel.
+    fn display(&mut self, backend: &Backend<'_>, out: &mut Vec<Rgb>) {
+        #[cfg(feature = "gpu")]
+        if let (Some(run), Some(gpu)) = (self.gpu.as_mut(), backend.gpu) {
+            run.composite(gpu, &self.params, out);
+            return;
+        }
+        let _ = backend;
+        composite(&self.canvas, &self.params, out);
+    }
+
     fn new(id: PresetId, template: Template, config: &Config) -> Instance {
         let (w, h) = (config.width as usize, config.height as usize);
         Instance {
@@ -182,6 +218,8 @@ impl Instance {
             draw: DrawList::new(w, h),
             motion: MotionLimiter::default(),
             motion_scale: 1.0,
+            #[cfg(feature = "gpu")]
+            gpu: None,
         }
     }
 
@@ -215,14 +253,6 @@ impl Instance {
             .motion
             .apply(&mut self.mesh, aspect, inputs.fps, input.comfort);
 
-        std::mem::swap(&mut self.canvas, &mut self.previous);
-        let decay = self.params.get(V::decay).clamp(0.0, 1.0) as f32;
-        self.mesh.apply(
-            &self.previous,
-            &mut self.canvas,
-            decay,
-            self.params.on(V::wrap),
-        );
         self.draw.clear(self.canvas.width(), self.canvas.height());
         if self.params.on(V::darken_center) {
             self.draw.push(Prim::DarkenCenter);
@@ -252,6 +282,25 @@ impl Instance {
         }
         motion_vectors(&mut self.draw, &self.params, &self.mesh);
         borders(&mut self.draw, &self.params);
+
+        #[cfg(feature = "gpu")]
+        if let (Some(run), Some(gpu)) = (self.gpu.as_mut(), input.gpu) {
+            let step = GpuStep {
+                params: &self.params,
+                levels: inputs.levels,
+                q: &q,
+            };
+            run.step(gpu, &self.mesh, &self.draw, &step);
+            return;
+        }
+        std::mem::swap(&mut self.canvas, &mut self.previous);
+        let decay = self.params.get(V::decay).clamp(0.0, 1.0) as f32;
+        self.mesh.apply(
+            &self.previous,
+            &mut self.canvas,
+            decay,
+            self.params.on(V::wrap),
+        );
         self.draw.execute(&mut self.canvas, &self.previous);
     }
 }
@@ -275,6 +324,8 @@ pub struct Engine {
     colors: Vec<Rgb>,
     fade_colors: Vec<Rgb>,
     flash: FlashLimiter,
+    #[cfg(feature = "gpu")]
+    gpu: Option<Gpu>,
 }
 
 impl fmt::Debug for Engine {
@@ -313,7 +364,23 @@ impl Engine {
             colors: Vec::new(),
             fade_colors: Vec::new(),
             flash: FlashLimiter::default(),
+            #[cfg(feature = "gpu")]
+            gpu: None,
         }
+    }
+
+    /// Creates an engine that renders on the GPU and plays presets with pixel shaders.
+    #[cfg(feature = "gpu")]
+    pub fn with_gpu(config: Config) -> Result<Engine, Error> {
+        let mut engine = Engine::new(config);
+        engine.gpu = Some(Gpu::new(engine.config.seed).map_err(|e| Error::Gpu(e.0))?);
+        Ok(engine)
+    }
+
+    /// The name of the GPU adapter, on an engine made with [`Engine::with_gpu`].
+    #[cfg(feature = "gpu")]
+    pub fn gpu_name(&self) -> Option<&str> {
+        self.gpu.as_ref().map(Gpu::adapter_name)
     }
 
     /// Changes the comfort limits from the next step on.
@@ -330,7 +397,12 @@ impl Engine {
     pub fn load_preset(&mut self, text: &str) -> Result<PresetId, Error> {
         let preset = Preset::parse(text)?;
         let settings = Settings::from_preset(&preset);
-        if settings.has_shaders && !self.config.allow_shader_presets {
+        #[cfg(feature = "gpu")]
+        let shaders = match self.gpu {
+            Some(_) => Shaders::translate(&preset)?,
+            None => Shaders::default(),
+        };
+        if settings.has_shaders && !self.config.allow_shader_presets && !self.on_gpu() {
             return Err(Error::NeedsShaders);
         }
         let code = PresetCode::compile(&preset)?;
@@ -345,8 +417,21 @@ impl Engine {
             waves,
             shapes,
             settings,
+            #[cfg(feature = "gpu")]
+            shaders,
         }));
         Ok(PresetId(self.templates.len() - 1))
+    }
+
+    fn on_gpu(&self) -> bool {
+        #[cfg(feature = "gpu")]
+        {
+            self.gpu.is_some()
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            false
+        }
     }
 
     /// Starts a loaded preset. Its init code runs now. In [`ComfortMode::Calm`] every
@@ -366,6 +451,17 @@ impl Engine {
             .cloned()
             .ok_or(Error::UnknownPreset)?;
         let mut instance = Instance::new(id, template, &self.config);
+        #[cfg(feature = "gpu")]
+        if let Some(gpu) = self.gpu.as_ref() {
+            let run = GpuRun::new(
+                gpu,
+                self.config.width,
+                self.config.height,
+                instance.template.shaders.clone(),
+                self.config.seed ^ id.0 as u64,
+            )?;
+            instance.gpu = Some(run);
+        }
         let inputs = self.inputs();
         instance.init(&inputs, &mut self.shared);
         let current = self.active.replace(instance);
@@ -405,6 +501,10 @@ impl Engine {
         for instance in self.active.iter_mut().chain(fading) {
             instance.canvas = instance.canvas.resized(w, h);
             instance.previous = instance.previous.resized(w, h);
+            #[cfg(feature = "gpu")]
+            if let (Some(run), Some(gpu)) = (instance.gpu.as_mut(), self.gpu.as_ref()) {
+                run.resize(gpu, w as u32, h as u32);
+            }
         }
     }
 
@@ -448,6 +548,8 @@ impl Engine {
             right: &self.right,
             spectrum: self.audio.spectrum(),
             comfort: self.config.comfort,
+            #[cfg(feature = "gpu")]
+            gpu: self.gpu.as_ref(),
         };
         if let Some(active) = self.active.as_mut() {
             active.step(&input, &mut self.shared);
@@ -494,16 +596,21 @@ impl Engine {
             steps += 1;
         }
 
-        match self.active.as_ref() {
-            Some(active) => composite(&active.canvas, &active.params, &mut self.colors),
+        let backend = Backend {
+            #[cfg(feature = "gpu")]
+            gpu: self.gpu.as_ref(),
+            _life: std::marker::PhantomData,
+        };
+        match self.active.as_mut() {
+            Some(active) => active.display(&backend, &mut self.colors),
             None => {
                 self.colors.clear();
                 self.colors.resize(w * h, [0.0; 3]);
             }
         }
-        if let Some((old, elapsed, total)) = self.fading.as_ref() {
-            composite(&old.canvas, &old.params, &mut self.fade_colors);
-            let t = (elapsed / total).clamp(0.0, 1.0) as f32;
+        if let Some((old, elapsed, total)) = self.fading.as_mut() {
+            old.display(&backend, &mut self.fade_colors);
+            let t = (*elapsed / *total).clamp(0.0, 1.0) as f32;
             for (new, old) in self.colors.iter_mut().zip(&self.fade_colors) {
                 *new = std::array::from_fn(|k| old[k] + (new[k] - old[k]) * t);
             }

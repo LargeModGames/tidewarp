@@ -1,0 +1,303 @@
+//! A running preset on the GPU: its translated shaders, its per-frame shader values
+//! and its [`Surface`].
+
+use wgslift::reflection::UniformBuffer;
+use wgslift::types::SamplerDim;
+
+use crate::audio::Levels;
+use crate::canvas::Rgb;
+use crate::draw::DrawList;
+use crate::engine::{Error, STEP_SECONDS};
+use crate::equations::Q_COUNT;
+use crate::gpu::{Gpu, NoiseTexture, Program, ProgramTexture, Source, Surface};
+use crate::preset::Preset;
+use crate::shader::{
+    self, FrameValues, NoiseKind, ShaderClock, Stage, TextureKind, Translated, write_uniforms,
+};
+use crate::vars::FrameParams;
+use crate::warp::Mesh;
+
+/// The entry point name of every translated preset shader.
+const ENTRY: &str = "shader_body";
+
+/// A preset shader ready for the GPU, with the layout of its uniforms.
+#[derive(Debug, Clone)]
+struct Shader {
+    program: Program,
+    uniforms: Option<UniformBuffer>,
+}
+
+/// The warp and comp shaders of a preset; `None` uses the built-in shader.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Shaders {
+    warp: Option<Shader>,
+    comp: Option<Shader>,
+}
+
+impl Shaders {
+    /// Translates the preset's shader text. An empty shader keeps the built-in one.
+    pub(crate) fn translate(preset: &Preset) -> Result<Shaders, Error> {
+        let one = |stage: Stage, text: &str| -> Result<Option<Shader>, Error> {
+            if text.trim().is_empty() {
+                return Ok(None);
+            }
+            let translated = shader::translate(stage, text).map_err(|e| Error::Shader(e.0))?;
+            Ok(Some(Shader::from(translated)))
+        };
+        Ok(Shaders {
+            warp: one(Stage::Warp, &preset.warp_shader)?,
+            comp: one(Stage::Comp, &preset.comp_shader)?,
+        })
+    }
+}
+
+impl From<Translated> for Shader {
+    fn from(t: Translated) -> Shader {
+        let textures = t
+            .reflection
+            .textures
+            .iter()
+            .zip(&t.textures)
+            .map(|(binding, use_)| ProgramTexture {
+                texture_binding: binding.texture_binding,
+                sampler_binding: binding.sampler_binding,
+                source: match &use_.kind {
+                    TextureKind::Main => Source::Main,
+                    TextureKind::Blur(n) => Source::Blur(*n),
+                    TextureKind::Noise(kind) => Source::Noise(noise(*kind)),
+                    TextureKind::User(name) => Source::User(name.clone()),
+                },
+                filter: use_.filter,
+                wrap: use_.wrap,
+                dims: if binding.dim == SamplerDim::D3 { 3 } else { 2 },
+            })
+            .collect();
+        let uniforms = t.reflection.uniform_buffer;
+        Shader {
+            program: Program {
+                wgsl: t.wgsl,
+                entry: ENTRY.to_string(),
+                uniform: uniforms.as_ref().map(|u| (u.binding, u.size)),
+                textures,
+            },
+            uniforms,
+        }
+    }
+}
+
+fn noise(kind: NoiseKind) -> NoiseTexture {
+    match kind {
+        NoiseKind::Lq => NoiseTexture::Lq,
+        NoiseKind::LqLite => NoiseTexture::LqLite,
+        NoiseKind::Mq => NoiseTexture::Mq,
+        NoiseKind::Hq => NoiseTexture::Hq,
+        NoiseKind::VolLq => NoiseTexture::VolLq,
+        NoiseKind::VolHq => NoiseTexture::VolHq,
+    }
+}
+
+/// What one step gives the GPU besides the mesh and the draw list.
+pub(crate) struct GpuStep<'a> {
+    pub(crate) params: &'a FrameParams,
+    pub(crate) levels: Levels,
+    pub(crate) q: &'a [f64; Q_COUNT],
+}
+
+/// A preset running on the GPU.
+pub(crate) struct GpuRun {
+    surface: Surface,
+    shaders: Shaders,
+    clock: ShaderClock,
+    values: FrameValues,
+    warp_bytes: Vec<u8>,
+    comp_bytes: Vec<u8>,
+    /// Steps since the preset started; shader `time` counts from the start of the preset.
+    steps: u64,
+    size: [u32; 2],
+}
+
+impl GpuRun {
+    pub(crate) fn new(
+        gpu: &Gpu,
+        width: u32,
+        height: u32,
+        shaders: Shaders,
+        seed: u64,
+    ) -> Result<GpuRun, Error> {
+        let program = |s: &Option<Shader>| s.as_ref().map(|s| s.program.clone());
+        let surface = Surface::new(
+            gpu,
+            width,
+            height,
+            program(&shaders.warp),
+            program(&shaders.comp),
+        )
+        .map_err(|e| Error::Gpu(e.0))?;
+        Ok(GpuRun {
+            surface,
+            shaders,
+            clock: ShaderClock::new(seed),
+            values: FrameValues::default(),
+            warp_bytes: Vec::new(),
+            comp_bytes: Vec::new(),
+            steps: 0,
+            size: [width, height],
+        })
+    }
+
+    pub(crate) fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) {
+        self.surface.resize(gpu, width, height);
+        self.size = [width, height];
+    }
+
+    /// One simulation step: the shader values, then warp, draw list and blur.
+    pub(crate) fn step(&mut self, gpu: &Gpu, mesh: &Mesh, draw: &DrawList, input: &GpuStep<'_>) {
+        self.fill_values(input);
+        let [w, h] = self.size.map(|s| s as f32);
+        let size_of = |name: &str| -> [f32; 2] {
+            match name {
+                "blur1" => [w / 2.0, h / 2.0],
+                "blur2" => [w / 4.0, h / 4.0],
+                "blur3" => [w / 8.0, h / 8.0],
+                _ => [1.0, 1.0],
+            }
+        };
+        for (shader, bytes) in [
+            (&self.shaders.warp, &mut self.warp_bytes),
+            (&self.shaders.comp, &mut self.comp_bytes),
+        ] {
+            if let Some(buffer) = shader.as_ref().and_then(|s| s.uniforms.as_ref()) {
+                write_uniforms(buffer, &self.values, &size_of, bytes);
+            }
+        }
+        let ranges = std::array::from_fn(|n| [self.values.blur_min[n], self.values.blur_max[n]]);
+        self.surface
+            .step(gpu, mesh, input.params, draw, &self.warp_bytes, ranges);
+        self.steps += 1;
+    }
+
+    /// The display pass, as one color per pixel.
+    pub(crate) fn composite(&mut self, gpu: &Gpu, params: &FrameParams, out: &mut Vec<Rgb>) {
+        self.surface.composite(gpu, params, &self.comp_bytes, out);
+    }
+
+    fn fill_values(&mut self, input: &GpuStep<'_>) {
+        let time = self.steps as f64 * STEP_SECONDS;
+        let v = &mut self.values;
+        self.clock.fill(time as f32, self.steps, v);
+        let l = input.levels;
+        v.time = time as f32;
+        v.fps = (1.0 / STEP_SECONDS) as f32;
+        v.frame = self.steps as f32;
+        v.progress = 0.0;
+        v.bass = l.bass as f32;
+        v.mid = l.mid as f32;
+        v.treb = l.treb as f32;
+        v.vol = ((l.bass + l.mid + l.treb) / 3.0) as f32;
+        v.bass_att = l.bass_att as f32;
+        v.mid_att = l.mid_att as f32;
+        v.treb_att = l.treb_att as f32;
+        v.vol_att = ((l.bass_att + l.mid_att + l.treb_att) / 3.0) as f32;
+        v.q = std::array::from_fn(|i| input.q[i] as f32);
+        let [w, h] = self.size.map(|s| s as f32);
+        v.texsize = [w, h, 1.0 / w, 1.0 / h];
+        // Multiplies UVs so that a square image fills the screen without stretching.
+        let m = w.max(h);
+        v.aspect = [w / m, h / m, m / w, m / h];
+        v.blur_min = [0.0; 3];
+        v.blur_max = [1.0; 3];
+    }
+}
+
+impl std::fmt::Debug for GpuRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuRun")
+            .field("size", &self.size)
+            .field("steps", &self.steps)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Config, Engine, Error, Transition};
+
+    const SHADER_PRESET: &str = "[preset00]\nfDecay=0.98\nzoom=1.01\nfWaveAlpha=1\nnWaveMode=2\n\
+        per_frame_1=q1 = 0.5 + 0.5*sin(time);\n\
+        warp_1=`shader_body {\n\
+        warp_2=`ret = tex2D(sampler_main, uv).xyz * 0.97;\n\
+        warp_3=`ret += tex2D(sampler_noise_lq, uv_orig).xyz * 0.02;\n\
+        warp_4=`}\n\
+        comp_1=`shader_body {\n\
+        comp_2=`ret = tex2D(sampler_main, uv).xyz + GetBlur1(uv) * 0.5;\n\
+        comp_3=`ret *= float3(q1, 1, 1) * hue_shader + 0.2;\n\
+        comp_4=`}\n";
+
+    fn gpu_engine() -> Option<Engine> {
+        let config = Config {
+            width: 64,
+            height: 36,
+            ..Config::default()
+        };
+        match Engine::with_gpu(config) {
+            Ok(engine) => Some(engine),
+            Err(e) => {
+                eprintln!("skipping: no GPU adapter ({e})");
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn a_gpu_engine_plays_a_preset_with_warp_and_comp_shaders() {
+        let Some(mut engine) = gpu_engine() else {
+            return;
+        };
+        let id = engine.load_preset(SHADER_PRESET).unwrap();
+        engine.switch_to(id, Transition::Cut).unwrap();
+        let mut rgba = vec![0u8; 64 * 36 * 4];
+        for frame in 0..20 {
+            let samples: Vec<f32> = (0..2940)
+                .map(|k| ((frame * 1470 + k / 2) as f32 * 0.03).sin() * 0.6)
+                .collect();
+            engine.push_pcm(&samples, 2, 44_100);
+            engine
+                .render_into(f64::from(frame) / 30.0, &mut rgba, 64 * 4)
+                .unwrap();
+        }
+        let lit = rgba
+            .chunks(4)
+            .filter(|p| p[0] > 10 || p[1] > 10 || p[2] > 10)
+            .count();
+        assert!(lit > 64 * 36 / 2, "only {lit} pixels lit");
+    }
+
+    #[test]
+    fn a_shader_that_does_not_translate_names_the_problem() {
+        let Some(mut engine) = gpu_engine() else {
+            return;
+        };
+        let broken = "[preset00]\nwarp_1=`shader_body { ret = nothing_here; }\n";
+        assert!(
+            matches!(engine.load_preset(broken), Err(Error::Shader(m)) if m.contains("nothing_here"))
+        );
+    }
+
+    #[test]
+    fn milkdrop_1_presets_run_on_the_gpu_with_the_built_in_shaders() {
+        let Some(mut engine) = gpu_engine() else {
+            return;
+        };
+        let id = engine.load_preset(crate::presets::ALL[0].text).unwrap();
+        engine.switch_to(id, Transition::Blend(1.0)).unwrap();
+        let mut rgba = vec![0u8; 64 * 36 * 4];
+        for frame in 0..10 {
+            engine
+                .render_into(f64::from(frame) / 30.0, &mut rgba, 64 * 4)
+                .unwrap();
+        }
+        engine.resize(80, 40);
+        let mut bigger = vec![0u8; 80 * 40 * 4];
+        engine.render_into(1.0, &mut bigger, 80 * 4).unwrap();
+    }
+}

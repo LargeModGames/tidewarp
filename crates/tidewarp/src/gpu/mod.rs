@@ -8,7 +8,6 @@ mod surface;
 
 use std::fmt;
 
-#[allow(unused_imports)]
 pub(crate) use surface::Surface;
 
 /// Every canvas, blur and output texture has this format, like MilkDrop's 8-bit canvas.
@@ -18,7 +17,6 @@ const GRID_STRIDE: u64 = 9 * 4;
 /// Bytes per vertex of the draw list: position, color, uv, mode.
 const DRAW_STRIDE: u64 = 9 * 4;
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GpuError(pub(crate) String);
 
@@ -29,7 +27,6 @@ impl fmt::Display for GpuError {
 }
 
 /// A preset shader in WGSL, as plain data.
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct Program {
     pub(crate) wgsl: String,
@@ -40,7 +37,6 @@ pub(crate) struct Program {
     pub(crate) textures: Vec<ProgramTexture>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ProgramTexture {
     pub(crate) texture_binding: u32,
@@ -54,7 +50,6 @@ pub(crate) struct ProgramTexture {
     pub(crate) dims: u8,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Source {
     /// The canvas: the previous one in the warp shader, the current one in the comp shader.
@@ -66,7 +61,6 @@ pub(crate) enum Source {
     User(String),
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NoiseTexture {
     Lq,
@@ -89,7 +83,6 @@ impl Source {
 }
 
 /// The device, the queue, shared pipelines and the six noise textures. One per Engine.
-#[allow(dead_code)]
 pub(crate) struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -108,7 +101,6 @@ pub(crate) struct Gpu {
     blur_pipeline: wgpu::RenderPipeline,
 }
 
-#[allow(dead_code)]
 impl Gpu {
     /// Opens an adapter and device without a surface (pollster blocks). The seed makes the noise textures.
     pub(crate) fn new(seed: u64) -> Result<Gpu, GpuError> {

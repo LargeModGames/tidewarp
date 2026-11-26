@@ -17,7 +17,6 @@ const SPEEDS: [f64; 4] = [0.04, 0.25, 1.2, 5.0];
 const SHIFT: f64 = 0.5;
 
 /// Seeded values for the shader uniforms of one preset.
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct ShaderClock {
     seed: u64,
@@ -38,7 +37,6 @@ struct Motion {
 }
 
 impl ShaderClock {
-    #[allow(dead_code)]
     pub(crate) fn new(preset_seed: u64) -> ShaderClock {
         let mut draw = Draw::new(preset_seed, 0);
         let rand_preset = std::array::from_fn(|_| draw.unit() as f32);
@@ -67,7 +65,6 @@ impl ShaderClock {
     /// Fills `rand_preset`, `rand_frame`, the roam values and `rot` for preset time
     /// `time` in seconds and frame number `frame`. The same seed, time and frame
     /// give the same values.
-    #[allow(dead_code)]
     pub(crate) fn fill(&mut self, time: f32, frame: u64, values: &mut FrameValues) {
         let t = f64::from(time);
         values.rand_preset = self.rand_preset;

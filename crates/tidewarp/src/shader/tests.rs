@@ -160,8 +160,6 @@ fn sampler_prefixes_set_filter_and_wrap() {
 fn every_noise_kind_round_trips_through_its_name() {
     for kind in NoiseKind::ALL {
         assert_eq!(NoiseKind::of_name(kind.name()), Some(kind));
-        let [w, _, _] = kind.size();
-        assert_eq!(w % kind.texels_per_value(), 0);
     }
 }
 

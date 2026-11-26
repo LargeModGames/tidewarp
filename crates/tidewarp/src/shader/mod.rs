@@ -15,6 +15,7 @@ use wgslift::syntax::ast::Item;
 use wgslift::syntax::lexer::lex;
 use wgslift::syntax::{FileId, Punct, Severity, TokenKind};
 
+// The shader_corpus example includes this module without the engine, which uses these.
 #[allow(unused_imports)]
 pub(crate) use clock::ShaderClock;
 #[allow(unused_imports)]
@@ -30,7 +31,6 @@ const ENTRY_POINT: &str = "shader_body";
 const BODY: &str = "_tidewarp_body";
 
 /// The two shaders of a preset.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
     /// Writes back into the feedback canvas.
@@ -65,7 +65,6 @@ impl Stage {
 }
 
 /// A translated shader.
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct Translated {
     pub(crate) wgsl: String,
@@ -75,7 +74,6 @@ pub(crate) struct Translated {
 }
 
 /// What one sampler reads, with its filter and wrap mode.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TextureSource {
     pub(crate) kind: TextureKind,
@@ -86,7 +84,6 @@ pub(crate) struct TextureSource {
 }
 
 /// The texture behind a sampler.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TextureKind {
     /// The canvas: the previous frame in warp, the new frame in comp.
@@ -120,7 +117,6 @@ impl fmt::Display for ShaderError {
 }
 
 /// Translates the joined `warp_N=` or `comp_N=` lines of a preset to WGSL.
-#[allow(dead_code)]
 pub(crate) fn translate(stage: Stage, text: &str) -> Result<Translated, ShaderError> {
     let source = wrap(stage, until_last_brace(text))?;
     let options = wgslift::Options {
@@ -289,23 +285,11 @@ impl NoiseKind {
     /// creates the textures at this size and `texsize_noise_*` reports it. The guide
     /// gives 256, 32, 64, 32, 32 and 8 random values per side and about 4 texels per
     /// value at medium and 8 at high quality; vol_hq takes 4, as in the DX11 port.
-    #[allow(dead_code)]
     pub(crate) fn size(self) -> [u32; 3] {
         match self {
             NoiseKind::Lq | NoiseKind::Mq | NoiseKind::Hq => [256, 256, 1],
             NoiseKind::LqLite => [32, 32, 1],
             NoiseKind::VolLq | NoiseKind::VolHq => [32, 32, 32],
-        }
-    }
-
-    /// Random values per side: the texels that carry one value are this many times
-    /// fewer than [`NoiseKind::size`].
-    #[allow(dead_code)]
-    pub(crate) fn texels_per_value(self) -> u32 {
-        match self {
-            NoiseKind::Lq | NoiseKind::LqLite | NoiseKind::VolLq => 1,
-            NoiseKind::Mq | NoiseKind::VolHq => 4,
-            NoiseKind::Hq => 8,
         }
     }
 }

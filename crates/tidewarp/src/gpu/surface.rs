@@ -21,7 +21,6 @@ const GRID_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
 ];
 
 /// The textures and pipelines of one running preset.
-#[allow(dead_code)]
 pub(crate) struct Surface {
     targets: Targets,
     /// The canvas that holds the latest image.
@@ -44,7 +43,6 @@ pub(crate) struct Surface {
     steps: u64,
 }
 
-#[allow(dead_code)]
 impl Surface {
     /// `warp` and `comp` are the preset's shaders; `None` uses the built-in shaders that match the CPU path.
     pub(crate) fn new(
