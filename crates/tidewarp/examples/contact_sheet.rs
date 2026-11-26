@@ -1,14 +1,18 @@
 //! Renders presets from a folder on the GPU and writes one PNG with a grid of them.
 //!
 //! Usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH]
-//!     [--seconds S] [--skip N]
+//!     [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE]
+//!     [--comfort off|standard|calm]
 //!
 //! The presets are spread evenly over the sorted folder, so a run shows a sample of
 //! the whole collection. A legend with the name of each cell goes to stdout.
+//! `--cells` also writes each cell as `NN.png`, `--list` writes the chosen preset
+//! paths one per line, and `--wav` writes the test music, so another player can
+//! render the same presets with the same sound for a side-by-side comparison.
 
 use std::path::{Path, PathBuf};
 
-use tidewarp::{Config, Engine, STEP_SECONDS, Transition};
+use tidewarp::{ComfortMode, Config, Engine, STEP_SECONDS, Transition};
 
 const GAP: usize = 4;
 
@@ -20,6 +24,10 @@ struct Args {
     cell: (usize, usize),
     seconds: f64,
     skip: usize,
+    cells: Option<PathBuf>,
+    list: Option<PathBuf>,
+    wav: Option<PathBuf>,
+    comfort: ComfortMode,
 }
 
 fn parse_args() -> Option<Args> {
@@ -33,6 +41,11 @@ fn parse_args() -> Option<Args> {
         // Just after a beat, so the frame shows the presets reacting.
         seconds: 6.1,
         skip: 0,
+        cells: None,
+        list: None,
+        wav: None,
+        // A side-by-side check needs the presets as written, without motion or flash limits.
+        comfort: ComfortMode::Off,
     };
     while let Some(flag) = it.next() {
         let value = it.next()?;
@@ -41,6 +54,17 @@ fn parse_args() -> Option<Args> {
             "--cols" => args.cols = value.parse().ok()?,
             "--seconds" => args.seconds = value.parse().ok()?,
             "--skip" => args.skip = value.parse().ok()?,
+            "--cells" => args.cells = Some(value.into()),
+            "--list" => args.list = Some(value.into()),
+            "--wav" => args.wav = Some(value.into()),
+            "--comfort" => {
+                args.comfort = match value.as_str() {
+                    "off" => ComfortMode::Off,
+                    "standard" => ComfortMode::Standard,
+                    "calm" => ComfortMode::Calm,
+                    _ => return None,
+                }
+            }
             "--cell" => {
                 let (w, h) = value.split_once('x')?;
                 args.cell = (w.parse().ok()?, h.parse().ok()?);
@@ -100,7 +124,7 @@ fn music(step: usize, rate: u32) -> Vec<f32> {
 fn main() {
     let Some(args) = parse_args() else {
         eprintln!(
-            "usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH] [--seconds S] [--skip N]"
+            "usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH] [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE] [--comfort off|standard|calm]"
         );
         std::process::exit(2);
     };
@@ -116,11 +140,32 @@ fn main() {
     let picks: Vec<&PathBuf> = (0..count)
         .map(|k| &presets[k * presets.len() / count])
         .collect();
+    let steps = (args.seconds / STEP_SECONDS).round().max(1.0) as usize;
+    let written = (|| -> std::io::Result<()> {
+        if let Some(list) = &args.list {
+            let lines: Vec<String> = picks.iter().map(|p| p.display().to_string()).collect();
+            std::fs::write(list, lines.join("\n") + "\n")?;
+        }
+        if let Some(wav_path) = &args.wav {
+            // Two seconds more than a run, so a player that starts late still has sound.
+            let samples: Vec<f32> = (0..steps + 60).flat_map(|s| music(s, 44_100)).collect();
+            std::fs::write(wav_path, wav(&samples, 44_100))?;
+        }
+        if let Some(dir) = &args.cells {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = written {
+        eprintln!("cannot write the extra outputs: {e}");
+        std::process::exit(1);
+    }
 
     let (cw, ch) = args.cell;
     let mut engine = match Engine::with_gpu(Config {
         width: cw as u32,
         height: ch as u32,
+        comfort: args.comfort,
         ..Config::default()
     }) {
         Ok(engine) => engine,
@@ -138,7 +183,6 @@ fn main() {
     );
     let mut sheet = vec![24u8; sheet_w * sheet_h * 3];
     let mut rgba = vec![0u8; cw * ch * 4];
-    let steps = (args.seconds / STEP_SECONDS).round().max(1.0) as usize;
     let started = std::time::Instant::now();
     for (k, path) in picks.iter().enumerate() {
         let name = path
@@ -172,6 +216,13 @@ fn main() {
                 sheet[d..d + 3].copy_from_slice(&rgba[s..s + 3]);
             }
         }
+        if let Some(dir) = &args.cells {
+            let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+            let path = dir.join(format!("{k:02}.png"));
+            if let Err(e) = std::fs::write(&path, png(cw, ch, &rgb)) {
+                eprintln!("cannot write {}: {e}", path.display());
+            }
+        }
     }
     println!(
         "{count} presets, {steps} steps each, {:.1}s",
@@ -182,6 +233,28 @@ fn main() {
         std::process::exit(1);
     }
     println!("wrote {}", args.out.display());
+}
+
+/// A 16-bit PCM WAV file from interleaved stereo samples.
+fn wav(samples: &[f32], rate: u32) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 4).to_le_bytes());
+    out.extend_from_slice(&4u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        out.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32_767.0) as i16).to_le_bytes());
+    }
+    out
 }
 
 /// An RGB PNG with uncompressed deflate blocks.
