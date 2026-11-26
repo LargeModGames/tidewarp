@@ -31,23 +31,51 @@ fn warp_body_becomes_an_entry_with_warp_inputs() {
     .unwrap();
     assert_eq!(
         wrapped,
-        "sampler sampler_x;\nvoid shader_body(float2 uv : TEXCOORD0, float2 uv_orig : TEXCOORD1, \
-         float rad : TEXCOORD2, float ang : TEXCOORD3, out float3 ret : COLOR0)\n{ ret = 0;\n \
-         ret *= 2;\n}"
+        "sampler sampler_x;\nvoid _tidewarp_body(float2 uv, float2 uv_orig, float rad, float ang, \
+         out float3 ret)\n{ ret = 0;\n ret *= 2;\n}\n\
+         float4 shader_body(float2 uv : TEXCOORD0, float2 uv_orig : TEXCOORD1, \
+         float rad : TEXCOORD2, float ang : TEXCOORD3) : COLOR0 { float3 ret; \
+         _tidewarp_body(uv, uv_orig, rad, ang, ret); return float4(ret, 1); }\n"
     );
 }
 
 #[test]
 fn comp_entry_also_takes_hue_shader() {
     let wrapped = wrap(Stage::Comp, "shader_body { ret = hue_shader; }").unwrap();
-    assert!(wrapped.contains("float3 hue_shader : TEXCOORD4, out float3 ret : COLOR0)"));
-    assert!(wrapped.ends_with("{ ret = 0; ret = hue_shader; }"));
+    assert!(wrapped.contains("float ang, float3 hue_shader, out float3 ret)"));
+    assert!(wrapped.contains("{ ret = 0; ret = hue_shader; }\n"));
+    assert!(wrapped.contains("float3 hue_shader : TEXCOORD4) : COLOR0"));
 }
 
 #[test]
 fn shader_body_in_a_comment_is_not_the_body() {
     let wrapped = wrap(Stage::Warp, "// shader_body here\nshader_body { }").unwrap();
-    assert!(wrapped.starts_with("// shader_body here\nvoid shader_body("));
+    assert!(wrapped.starts_with("// shader_body here\nvoid _tidewarp_body("));
+}
+
+#[test]
+fn the_entry_writes_a_four_component_colour_at_location_0() {
+    for stage in [Stage::Warp, Stage::Comp] {
+        let translated = translate(stage, "shader_body { ret = uv.xyx; }").unwrap();
+        validate(&translated.wgsl);
+        let output = translated
+            .reflection
+            .outputs
+            .iter()
+            .find(|o| o.location == Some(0))
+            .expect("an output at location 0");
+        assert_eq!(output.wgsl_type, "vec4<f32>");
+    }
+}
+
+#[test]
+fn an_early_return_in_the_body_still_writes_ret() {
+    let translated = translate(
+        Stage::Warp,
+        "shader_body { ret = 1; if (uv.x > 0.5) return; ret = 0.5; }",
+    )
+    .unwrap();
+    validate(&translated.wgsl);
 }
 
 #[test]

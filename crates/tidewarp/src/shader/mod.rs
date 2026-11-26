@@ -15,8 +15,11 @@ use wgslift::syntax::{FileId, Punct, Severity, TokenKind};
 /// Macros that every MilkDrop shader can use.
 const PRELUDE: &str = include_str!("prelude.hlsl");
 
-/// The HLSL name of the entry function that replaces `shader_body`.
+/// The HLSL name of the entry function, which calls [`BODY`] and returns `float4(ret, 1)`.
 const ENTRY_POINT: &str = "shader_body";
+
+/// The HLSL name of the function that `shader_body { ... }` becomes.
+const BODY: &str = "_tidewarp_body";
 
 /// The two shaders of a preset.
 #[allow(dead_code)]
@@ -29,19 +32,26 @@ pub(crate) enum Stage {
 }
 
 impl Stage {
-    /// The entry inputs, then `ret`. The guide lists `uv_orig` only for warp, but
-    /// comp shaders read it too, so comp takes it and the renderer passes the
-    /// unwarped `uv` there.
-    fn params(self) -> &'static str {
+    /// The per-vertex inputs as (type, name), at `TEXCOORD0` on. The guide lists
+    /// `uv_orig` only for warp, but comp shaders read it too, so comp takes it and
+    /// the renderer passes the unwarped `uv` there.
+    fn inputs(self) -> &'static [(&'static str, &'static str)] {
+        const WARP: [(&str, &str); 4] = [
+            ("float2", "uv"),
+            ("float2", "uv_orig"),
+            ("float", "rad"),
+            ("float", "ang"),
+        ];
+        const COMP: [(&str, &str); 5] = [
+            ("float2", "uv"),
+            ("float2", "uv_orig"),
+            ("float", "rad"),
+            ("float", "ang"),
+            ("float3", "hue_shader"),
+        ];
         match self {
-            Stage::Warp => {
-                "float2 uv : TEXCOORD0, float2 uv_orig : TEXCOORD1, float rad : TEXCOORD2, \
-                 float ang : TEXCOORD3, out float3 ret : COLOR0"
-            }
-            Stage::Comp => {
-                "float2 uv : TEXCOORD0, float2 uv_orig : TEXCOORD1, float rad : TEXCOORD2, \
-                 float ang : TEXCOORD3, float3 hue_shader : TEXCOORD4, out float3 ret : COLOR0"
-            }
+            Stage::Warp => &WARP,
+            Stage::Comp => &COMP,
         }
     }
 }
@@ -147,8 +157,10 @@ fn until_last_brace(text: &str) -> &str {
         .map_or(text, |t| &text[..t.span.end as usize])
 }
 
-/// Turns `shader_body { ... }` into the entry function, with `ret` set to 0 before
-/// the body. Line numbers stay the same.
+/// Turns `shader_body { ... }` into the function [`BODY`], which takes the inputs
+/// and sets `ret` to 0 before the body, and appends the entry that calls it and
+/// returns `float4(ret, 1)`, since an RGBA target needs four components. Line
+/// numbers stay the same.
 fn wrap(stage: Stage, shader: &str) -> Result<String, ShaderError> {
     let mut ignored = Vec::new();
     let tokens = lex(FileId(0), shader, &mut ignored);
@@ -165,12 +177,26 @@ fn wrap(stage: Stage, shader: &str) -> Result<String, ShaderError> {
         tokens[body].span.end as usize,
     );
     let brace_end = brace.span.end as usize;
+    let inputs = stage.inputs();
+    let params: Vec<String> = inputs
+        .iter()
+        .map(|(ty, name)| format!("{ty} {name}"))
+        .collect();
+    let entry_params: Vec<String> = inputs
+        .iter()
+        .enumerate()
+        .map(|(i, (ty, name))| format!("{ty} {name} : TEXCOORD{i}"))
+        .collect();
+    let args: Vec<&str> = inputs.iter().map(|(_, name)| *name).collect();
     Ok(format!(
-        "{}void {ENTRY_POINT}({}){} ret = 0;{}",
+        "{}void {BODY}({}, out float3 ret){} ret = 0;{}\n\
+         float4 {ENTRY_POINT}({}) : COLOR0 {{ float3 ret; {BODY}({}, ret); return float4(ret, 1); }}\n",
         &shader[..name_start],
-        stage.params(),
+        params.join(", "),
         &shader[name_end..brace_end],
         &shader[brace_end..],
+        entry_params.join(", "),
+        args.join(", "),
     ))
 }
 
