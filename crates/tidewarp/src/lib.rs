@@ -9,9 +9,11 @@
 #![allow(dead_code)]
 
 mod audio;
+mod canvas;
 mod eel;
 mod equations;
 mod preset;
 mod vars;
+mod warp;
 
 pub use preset::ParseError;
