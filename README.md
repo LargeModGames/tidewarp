@@ -1,18 +1,21 @@
 # tidewarp
 
-A music visualizer engine in Rust that plays MilkDrop-format (`.milk`) presets.
+A music visualizer engine in Rust that plays MilkDrop-format (`.milk`) presets,
+including MilkDrop 2 presets with pixel shaders.
 
 tidewarp draws into a pixel buffer that you own. It opens no window, reads no files
 and owns no audio device, so it fits inside a terminal UI, a GUI or a web page.
 
-It also has a Calm mode that limits fast motion and flashes, for people who get
-motion sickness from classic visualizers.
+> **Photosensitivity warning.** MilkDrop presets can contain flashing lights and fast
+> patterns. If you show them to other people, tell them so, and offer
+> `ComfortMode::Photosensitive`. That mode reduces flashing; it cannot promise that no
+> image triggers a reaction.
 
 ## Try it
 
 ```sh
 cargo run --release --example terminal
-cargo run --release --example terminal -- --calm --size 120x40
+cargo run --release --example terminal -- --photosensitive --size 120x40
 ```
 
 The example draws the built-in presets in a truecolor terminal and plays a
@@ -20,6 +23,13 @@ synthetic beat. To use real music, pipe raw audio into it:
 
 ```sh
 ffmpeg -re -i song.mp3 -f f32le -ac 2 -ar 44100 - | cargo run --release --example terminal -- --stdin
+```
+
+To see shader presets, render a grid of presets from a folder into one PNG
+(this needs the `gpu` feature):
+
+```sh
+cargo run --release --features gpu --example contact_sheet -- path/to/presets sheet.png
 ```
 
 ## Use it
@@ -30,7 +40,7 @@ use tidewarp::{ComfortMode, Config, Engine, Transition, presets};
 let mut engine = Engine::new(Config {
     width: 320,
     height: 180,
-    comfort: ComfortMode::Calm,
+    comfort: ComfortMode::Off,
     ..Config::default()
 });
 let id = engine.load_preset(presets::ALL[0].text)?;
@@ -42,9 +52,30 @@ engine.push_pcm(&samples, 2, 44_100);
 let info = engine.render_into(seconds_since_start, &mut rgba, 320 * 4)?;
 ```
 
-- The simulation runs at a fixed 30 steps per second, whatever your frame rate.
+- The simulation runs at a fixed 60 steps per second, whatever your frame rate.
 - `push_pcm` takes interleaved `f32` samples at any sample rate.
 - `load_preset` takes the text of a `.milk` file. Reading files is up to you.
+
+### Shader presets on the GPU
+
+Most MilkDrop 2 presets have warp and composite pixel shaders. With the `gpu` cargo
+feature, `Engine::with_gpu` renders them with [wgpu](https://wgpu.rs) and reads the
+image back into your buffer:
+
+```toml
+tidewarp = { version = "0.1", features = ["gpu"] }
+```
+
+```rust
+let mut engine = Engine::with_gpu(Config::default())?;
+println!("rendering on {}", engine.gpu_name().unwrap_or("?"));
+```
+
+The shaders are translated from HLSL to WGSL at load time by
+[wgslift](https://github.com/LargeModGames/wgslift). Without the `gpu` feature the
+engine renders on the CPU and needs no graphics stack; shader presets then fail to
+load with `Error::NeedsShaders`, or render without their shaders when
+`Config::allow_shader_presets` is set.
 
 ## What works
 
@@ -53,15 +84,15 @@ let info = engine.render_into(seconds_since_start, &mut rgba, 320 * 4)?;
 - The warp mesh and feedback, the eight built-in waveforms, and custom waves and shapes
   (instanced and textured).
 - Borders, motion vectors, video echo, gamma and the color filters.
+- Warp and composite shaders, with the blur levels, noise textures and the per-frame
+  shader values (feature `gpu`).
 - Blends between presets.
-- Comfort modes: `Off`, `Standard` (the default) and `Calm`.
+- `ComfortMode::Off` (the default: presets as written) and
+  `ComfortMode::Photosensitive` (slow brightness changes, dimmed peaks, slow blends).
 
-Presets with pixel shaders (most MilkDrop 2 presets) are not supported yet. By default
-they fail to load with `Error::NeedsShaders`. Set `Config::allow_shader_presets` to
-render them without their shaders.
-
-tidewarp is its own implementation, not a port. Motion and waveform details are close
-to MilkDrop, not identical to it.
+tidewarp is its own implementation, not a port. Its behaviour is checked against
+MilkDrop 2 by comparing rendered output; most presets look the same, some details
+(the `warp` wobble, disk textures) still differ.
 
 ## Presets
 
