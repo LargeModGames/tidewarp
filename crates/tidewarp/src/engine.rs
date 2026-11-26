@@ -11,7 +11,7 @@ use crate::custom_wave::{WaveData, WaveRuntime};
 use crate::decor::{borders, motion_vectors};
 use crate::draw::{DrawList, Prim};
 use crate::equations::{CodeError, Inputs, PresetCode, STEP_FUEL, Shared};
-use crate::preset::{CUSTOM_SLOTS, ParseError, Preset};
+use crate::preset::{CUSTOM_SLOTS, Join, ParseError, Preset};
 use crate::vars::{FrameParams, Settings, V};
 use crate::warp::{Mesh, WarpClock};
 use crate::waves::{WaveInput, draw_builtin};
@@ -305,6 +305,24 @@ impl Instance {
     }
 }
 
+/// The compiled equations, waves and shapes of a preset.
+type Compiled = (
+    PresetCode,
+    [Option<WaveRuntime>; CUSTOM_SLOTS],
+    [Option<ShapeRuntime>; CUSTOM_SLOTS],
+);
+
+fn compile(preset: &Preset) -> Result<Compiled, Error> {
+    let code = PresetCode::compile(preset)?;
+    let mut waves: [Option<WaveRuntime>; CUSTOM_SLOTS] = Default::default();
+    let mut shapes: [Option<ShapeRuntime>; CUSTOM_SLOTS] = Default::default();
+    for i in 0..CUSTOM_SLOTS {
+        waves[i] = WaveRuntime::compile(&preset.waves[i], i)?;
+        shapes[i] = ShapeRuntime::compile(&preset.shapes[i], i)?;
+    }
+    Ok((code, waves, shapes))
+}
+
 /// A MilkDrop-format visualizer that renders into a buffer the host owns.
 pub struct Engine {
     config: Config,
@@ -405,13 +423,13 @@ impl Engine {
         if settings.has_shaders && !self.config.allow_shader_presets && !self.on_gpu() {
             return Err(Error::NeedsShaders);
         }
-        let code = PresetCode::compile(&preset)?;
-        let mut waves: [Option<WaveRuntime>; CUSTOM_SLOTS] = Default::default();
-        let mut shapes: [Option<ShapeRuntime>; CUSTOM_SLOTS] = Default::default();
-        for i in 0..CUSTOM_SLOTS {
-            waves[i] = WaveRuntime::compile(&preset.waves[i], i)?;
-            shapes[i] = ShapeRuntime::compile(&preset.shapes[i], i)?;
-        }
+        let (code, waves, shapes) = match compile(&preset) {
+            Ok(compiled) => compiled,
+            Err(first) => Preset::parse_with(text, Join::Direct)
+                .ok()
+                .and_then(|direct| compile(&direct).ok())
+                .ok_or(first)?,
+        };
         self.templates.push(Some(Template {
             code,
             waves,
@@ -722,6 +740,17 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn a_preset_that_splits_a_name_over_two_lines_still_loads() {
+        let split = "[preset00]\nper_frame_1=wave_r = 0.5 + 0.5*sin(ti\nper_frame_2=me);\n";
+        assert!(engine().load_preset(split).is_ok());
+        assert!(
+            engine()
+                .load_preset("[preset00]\nper_frame_1=wave_r = (;\n")
+                .is_err()
+        );
     }
 
     #[test]

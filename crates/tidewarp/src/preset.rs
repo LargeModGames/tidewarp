@@ -75,9 +75,25 @@ enum Block {
     CompShader,
 }
 
+/// How the numbered lines of an equation block become one text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Join {
+    /// One line per numbered key.
+    Lines,
+    /// The lines run together, without their `//` comments. Some presets split a name
+    /// or a number over two keys (`mid/11` then `99;`) and only load this way.
+    Direct,
+}
+
 impl Preset {
     /// Parses preset text. Unknown keys and malformed lines are ignored.
     pub(crate) fn parse(text: &str) -> Result<Preset, ParseError> {
+        Preset::parse_with(text, Join::Lines)
+    }
+
+    /// Parses preset text, joining equation lines as `join` says. Shader lines always
+    /// keep their line breaks.
+    pub(crate) fn parse_with(text: &str, join: Join) -> Result<Preset, ParseError> {
         if text.len() > MAX_PRESET_BYTES {
             return Err(ParseError::TooLarge);
         }
@@ -149,11 +165,16 @@ impl Preset {
                     false
                 }
             });
+            let direct =
+                join == Join::Direct && !matches!(block, Block::WarpShader | Block::CompShader);
             let joined = numbered
                 .into_iter()
-                .map(|(_, text)| text)
+                .map(|(_, text)| match text.find("//") {
+                    Some(at) if direct => text[..at].to_string(),
+                    _ => text,
+                })
                 .collect::<Vec<_>>()
-                .join("\n");
+                .join(if direct { "" } else { "\n" });
             *preset.block_text(block) = joined;
         }
         Ok(preset)
@@ -298,6 +319,15 @@ warp_2=`{ ret = 0; }\r\n";
     fn code_lines_join_in_numeric_order() {
         let text = "per_frame_10=c;\nper_frame_2=b;\nper_frame_1=a;\n";
         assert_eq!(Preset::parse(text).unwrap().per_frame, "a;\nb;\nc;");
+    }
+
+    #[test]
+    fn a_direct_join_runs_code_lines_together_without_comments() {
+        let text = "per_frame_1=x=mid/11\nper_frame_2=99; // note\nper_frame_3=y=1;\n\
+            warp_1=`a // keep\nwarp_2=`b\n";
+        let preset = Preset::parse_with(text, Join::Direct).unwrap();
+        assert_eq!(preset.per_frame, "x=mid/1199; y=1;");
+        assert_eq!(preset.warp_shader, "a // keep\nb");
     }
 
     #[test]
