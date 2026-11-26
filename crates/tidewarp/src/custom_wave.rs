@@ -8,7 +8,7 @@ use crate::equations::{
     write_slots,
 };
 use crate::preset::CustomWave;
-use crate::raster::{Paint, dot, polyline, to_pixels};
+use crate::raster::{Paint, dot, line_weight, polyline, to_pixels};
 
 pub(crate) const T_COUNT: usize = 8;
 const MAX_SAMPLES: usize = 512;
@@ -185,6 +185,7 @@ impl WaveRuntime {
         write_slots(&mut self.point_pool, &self.point_t, &frame_t);
 
         let mut fuel = POINT_FUEL;
+        let weight = line_weight(canvas);
         let mut points = Vec::with_capacity(count);
         for i in 0..count {
             let sample = i as f64 / (count - 1) as f64;
@@ -211,7 +212,7 @@ impl WaveRuntime {
             let [x, y, _, _, _, r, g, b, a] = read_slots(&self.point_pool, &self.point_vars);
             let paint = Paint {
                 color: [r, g, b].map(|c| c.clamp(0.0, 1.0) as f32),
-                alpha: a.clamp(0.0, 1.0) as f32,
+                alpha: a.clamp(0.0, 1.0) as f32 * weight,
                 additive: s.additive,
             };
             points.push((to_pixels(canvas, x, y), paint));

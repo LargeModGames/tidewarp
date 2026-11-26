@@ -20,6 +20,17 @@ impl Paint {
     }
 }
 
+/// Lines and dots are full strength on a canvas whose shorter side has this many pixels.
+const REFERENCE_SIDE: f32 = 360.0;
+/// Lines never get weaker than this, however small the canvas.
+const MIN_LINE_WEIGHT: f32 = 0.25;
+
+/// Alpha factor for one-pixel lines and dots. On a small canvas a one-pixel line covers
+/// a larger part of the image, so it is drawn weaker to add about the same light.
+pub(crate) fn line_weight(canvas: &Canvas) -> f32 {
+    (canvas.width().min(canvas.height()) as f32 / REFERENCE_SIDE).clamp(MIN_LINE_WEIGHT, 1.0)
+}
+
 /// Converts screen coordinates (`[0, 1]`, y up) to pixel coordinates (y down).
 pub(crate) fn to_pixels(canvas: &Canvas, x: f64, y: f64) -> [f32; 2] {
     [
@@ -252,6 +263,13 @@ mod tests {
         assert!(canvas.get(1, 1)[0] > 0.8);
         assert!(canvas.get(17, 1)[2] > 0.8);
         assert_eq!(canvas.get(18, 18), [0.0; 3]);
+    }
+
+    #[test]
+    fn lines_are_weaker_on_small_canvases() {
+        assert_eq!(line_weight(&Canvas::new(1920, 1080)), 1.0);
+        assert_eq!(line_weight(&Canvas::new(320, 180)), 0.5);
+        assert_eq!(line_weight(&Canvas::new(80, 48)), MIN_LINE_WEIGHT);
     }
 
     #[test]

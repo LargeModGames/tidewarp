@@ -1,7 +1,7 @@
 //! Borders, motion vectors and the darkened center.
 
 use crate::canvas::Canvas;
-use crate::raster::{Paint, blend, line};
+use crate::raster::{Paint, blend, line, line_weight};
 use crate::vars::{FrameParams, V};
 use crate::warp::Mesh;
 
@@ -64,7 +64,8 @@ pub(crate) fn borders(canvas: &mut Canvas, params: &FrameParams) {
 
 /// Draws a grid of short lines that show where the image is moving.
 pub(crate) fn motion_vectors(canvas: &mut Canvas, params: &FrameParams, mesh: &Mesh) {
-    let paint = paint(params, [V::mv_r, V::mv_g, V::mv_b, V::mv_a]);
+    let mut paint = paint(params, [V::mv_r, V::mv_g, V::mv_b, V::mv_a]);
+    paint.alpha *= line_weight(canvas);
     let cols = params.get(V::mv_x).clamp(0.0, 64.0).floor() as usize;
     let rows = params.get(V::mv_y).clamp(0.0, 48.0).floor() as usize;
     if paint.alpha <= 0.0 || cols == 0 || rows == 0 {

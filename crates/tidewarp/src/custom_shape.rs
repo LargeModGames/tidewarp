@@ -8,7 +8,7 @@ use crate::equations::{
     write_slots,
 };
 use crate::preset::CustomShape;
-use crate::raster::{Paint, blend, polyline, to_pixels, triangle};
+use crate::raster::{Paint, blend, line_weight, polyline, to_pixels, triangle};
 
 const MAX_INSTANCES: usize = 1024;
 /// Evaluation steps for all instances of one shape in one frame.
@@ -191,11 +191,12 @@ fn draw_shape(canvas: &mut Canvas, previous: &Canvas, v: &[f64; 22]) {
     let additive = get(S::Additive) != 0.0;
     let center_paint = paint(v, [S::R, S::G, S::B, S::A], additive);
     let rim_paint = paint(v, [S::R2, S::G2, S::B2, S::A2], additive);
-    let border_paint = paint(
+    let mut border_paint = paint(
         v,
         [S::BorderR, S::BorderG, S::BorderB, S::BorderA],
         additive,
     );
+    border_paint.alpha *= line_weight(canvas);
     let (width, height) = (canvas.width() as f32, canvas.height() as f32);
     let center = to_pixels(canvas, get(S::X), get(S::Y));
     let radius = (get(S::Rad) as f32).max(0.0) * width.min(height);
@@ -390,7 +391,8 @@ mod tests {
         );
         let canvas = draw(&mut s, &Canvas::new(100, 100));
         assert_eq!(canvas.get(50, 50), [0.0; 3]);
-        assert!(canvas.pixels().iter().any(|p| p[0] > 0.9));
+        // The border is a one-pixel line, drawn weaker on this small canvas.
+        assert!(canvas.pixels().iter().any(|p| p[0] > 0.2));
     }
 
     #[test]

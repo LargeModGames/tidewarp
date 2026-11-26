@@ -2,7 +2,7 @@
 
 use crate::audio::Levels;
 use crate::canvas::Canvas;
-use crate::raster::{Paint, dot, polyline, to_pixels};
+use crate::raster::{Paint, dot, line_weight, polyline, to_pixels};
 use crate::vars::{FrameParams, Settings, V};
 
 /// Number of points the built-in waveform draws.
@@ -163,7 +163,8 @@ pub(crate) fn draw_builtin(
     settings: &Settings,
     input: &WaveInput<'_>,
 ) {
-    let paint = wave_paint(params, settings, input.levels);
+    let mut paint = wave_paint(params, settings, input.levels);
+    paint.alpha *= line_weight(canvas);
     if paint.alpha <= 0.0 {
         return;
     }
