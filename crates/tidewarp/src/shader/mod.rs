@@ -1,9 +1,12 @@
 //! MilkDrop 2 warp and comp shaders to WGSL, through wgslift.
 //!
 //! A preset's shader text is HLSL around a `shader_body { ... }` block. It becomes
-//! an entry function that takes the per-vertex inputs and writes `ret`, and
-//! wgslift translates it with the macros and declarations MilkDrop gives every
-//! shader.
+//! a function that takes the per-vertex inputs and writes `ret`, called by an
+//! entry that returns the colour, and wgslift translates it with the macros and
+//! declarations MilkDrop gives every shader.
+
+mod clock;
+mod uniforms;
 
 use std::fmt;
 use std::sync::OnceLock;
@@ -11,6 +14,11 @@ use std::sync::OnceLock;
 use wgslift::syntax::ast::Item;
 use wgslift::syntax::lexer::lex;
 use wgslift::syntax::{FileId, Punct, Severity, TokenKind};
+
+#[allow(unused_imports)]
+pub(crate) use clock::ShaderClock;
+#[allow(unused_imports)]
+pub(crate) use uniforms::{FrameValues, write_uniforms};
 
 /// Macros that every MilkDrop shader can use.
 const PRELUDE: &str = include_str!("prelude.hlsl");

@@ -233,3 +233,132 @@ fn a_comp_shader_reads_hue_shader_and_uv_orig() {
         ]
     );
 }
+
+fn read_f32(bytes: &[u8], at: u32) -> f32 {
+    let at = at as usize;
+    f32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+#[test]
+fn uniforms_land_at_their_reflected_offsets() {
+    let text = "float4 texsize_Clouds;\nfloat mystery;\nshader_body {\n\
+                ret = float3(time, q6, blur2_max) + texsize_Clouds.xyz + texsize_noise_mq.xyz;\n\
+                ret += mul(float4(ret, 1), rot_vf3) + mystery;\n}";
+    let translated = translate(Stage::Warp, text).unwrap();
+    let buffer = translated.reflection.uniform_buffer.unwrap();
+    let mut values = FrameValues {
+        time: 2.5,
+        blur_max: [0.0, 0.75, 0.0],
+        ..FrameValues::default()
+    };
+    values.q[5] = 6.0;
+    values.rot[14] = [
+        [1.0, 2.0, 3.0],
+        [4.0, 5.0, 6.0],
+        [7.0, 8.0, 9.0],
+        [0.1, 0.2, 0.3],
+    ];
+    let size = |name: &str| {
+        assert_eq!(name, "clouds");
+        [200.0, 50.0]
+    };
+    let mut out = vec![0xff; 3];
+    write_uniforms(&buffer, &values, &size, &mut out);
+    assert_eq!(out.len(), buffer.size as usize);
+    let member = |name: &str| buffer.members.iter().find(|m| m.name == name).unwrap();
+    assert_eq!(read_f32(&out, member("time").offset), 2.5);
+    assert_eq!(read_f32(&out, member("blur2_max").offset), 0.75);
+    let qb = member("_qb").offset;
+    assert_eq!(read_f32(&out, qb + 4), 6.0);
+    assert_eq!(read_f32(&out, qb), 0.0);
+    let clouds = member("texsize_Clouds").offset;
+    let got: Vec<f32> = (0..4).map(|i| read_f32(&out, clouds + i * 4)).collect();
+    assert_eq!(got, [200.0, 50.0, 0.005, 0.02]);
+    assert_eq!(read_f32(&out, member("texsize_noise_mq").offset), 256.0);
+    assert_eq!(read_f32(&out, member("mystery").offset), 0.0);
+    let rot = member("rot_vf3");
+    assert_eq!((rot.wgsl_type.as_str(), rot.size), ("mat4x3<f32>", 64));
+    for (r, row) in values.rot[14].iter().enumerate() {
+        let column = rot.offset + r as u32 * 16;
+        for (c, v) in row.iter().enumerate() {
+            assert_eq!(read_f32(&out, column + c as u32 * 4), *v);
+        }
+        assert_eq!(read_f32(&out, column + 12), 0.0, "padding");
+    }
+}
+
+#[test]
+fn the_shader_clock_is_deterministic_for_a_seed() {
+    let run = |seed| {
+        let mut clock = ShaderClock::new(seed);
+        let mut values = FrameValues::default();
+        clock.fill(12.5, 300, &mut values);
+        values
+    };
+    assert_eq!(run(7), run(7));
+    assert_ne!(run(7).rand_preset, run(8).rand_preset);
+    assert_ne!(run(7).rot, run(8).rot);
+}
+
+#[test]
+fn rand_frame_changes_each_frame_and_rand_preset_does_not() {
+    let mut clock = ShaderClock::new(3);
+    let (mut a, mut b) = (FrameValues::default(), FrameValues::default());
+    clock.fill(1.0, 10, &mut a);
+    clock.fill(1.0 + 1.0 / 60.0, 11, &mut b);
+    assert_eq!(a.rand_preset, b.rand_preset);
+    assert_ne!(a.rand_frame, b.rand_frame);
+    assert_ne!(a.rot[20], b.rot[20]);
+    assert_eq!(a.rot[..4], b.rot[..4]);
+    for v in a.rand_frame.iter().chain(&a.rand_preset) {
+        assert!((0.0..1.0).contains(v), "{v}");
+    }
+}
+
+#[test]
+fn every_rotation_is_orthonormal_with_a_small_translation() {
+    let mut clock = ShaderClock::new(42);
+    let mut values = FrameValues::default();
+    for (time, frame) in [(0.0, 0), (9.75, 585), (9_999.0, 600_000)] {
+        clock.fill(time, frame, &mut values);
+        for m in &values.rot {
+            for i in 0..3 {
+                for j in 0..3 {
+                    let dot: f32 = (0..3).map(|k| m[i][k] * m[j][k]).sum();
+                    let expected = if i == j { 1.0 } else { 0.0 };
+                    assert!((dot - expected).abs() < 1e-5, "{m:?}");
+                }
+            }
+            assert!(m[3].iter().all(|t| t.abs() < 1.0), "{m:?}");
+        }
+    }
+}
+
+#[test]
+fn turning_matrices_move_smoothly_and_faster_by_family() {
+    let mut clock = ShaderClock::new(5);
+    let (mut a, mut b) = (FrameValues::default(), FrameValues::default());
+    clock.fill(100.0, 6000, &mut a);
+    clock.fill(100.0 + 1.0 / 60.0, 6001, &mut b);
+    let change = |i: usize| -> f32 {
+        (0..4)
+            .flat_map(|r| (0..3).map(move |c| (r, c)))
+            .map(|(r, c)| (a.rot[i][r][c] - b.rot[i][r][c]).abs())
+            .fold(0.0, f32::max)
+    };
+    let family = |f: usize| (0..4).map(|n| change(4 + f * 4 + n)).fold(0.0, f32::max);
+    let steps: Vec<f32> = (0..4).map(family).collect();
+    assert!(steps[3] < 0.3, "{steps:?}");
+    assert!(steps.windows(2).all(|w| w[0] < w[1]), "{steps:?}");
+}
+
+#[test]
+fn roam_values_follow_the_guide() {
+    let mut clock = ShaderClock::new(1);
+    let mut values = FrameValues::default();
+    clock.fill(0.0, 0, &mut values);
+    assert_eq!(values.roam_cos, [1.0; 4]);
+    assert_eq!(values.slow_roam_sin, [0.5; 4]);
+    clock.fill(1.0, 60, &mut values);
+    assert!((values.roam_cos[0] - (0.5 + 0.5 * 0.3f32.cos())).abs() < 1e-6);
+}
