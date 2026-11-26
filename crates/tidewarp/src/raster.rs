@@ -20,25 +20,6 @@ impl Paint {
     }
 }
 
-/// Lines and dots are full strength on a canvas whose shorter side has this many pixels.
-const REFERENCE_SIDE: f32 = 360.0;
-/// Lines never get weaker than this, however small the canvas.
-const MIN_LINE_WEIGHT: f32 = 0.25;
-
-/// Alpha factor for one-pixel lines and dots. On a small canvas a one-pixel line covers
-/// a larger part of the image, so it is drawn weaker to add about the same light.
-pub(crate) fn line_weight(canvas: &Canvas) -> f32 {
-    (canvas.width().min(canvas.height()) as f32 / REFERENCE_SIDE).clamp(MIN_LINE_WEIGHT, 1.0)
-}
-
-/// Converts screen coordinates (`[0, 1]`, y up) to pixel coordinates (y down).
-pub(crate) fn to_pixels(canvas: &Canvas, x: f64, y: f64) -> [f32; 2] {
-    [
-        (x * canvas.width() as f64) as f32,
-        ((1.0 - y) * canvas.height() as f64) as f32,
-    ]
-}
-
 pub(crate) fn blend(canvas: &mut Canvas, x: i64, y: i64, paint: Paint) {
     if x < 0 || y < 0 || x >= canvas.width() as i64 || y >= canvas.height() as i64 {
         return;
@@ -138,51 +119,31 @@ fn clip(a: [f32; 2], d: [f32; 2], canvas: &Canvas) -> Option<(f32, f32)> {
     (t0 <= t1).then_some((t0, t1))
 }
 
-/// Charges the bounding box of a triangle, clipped to the canvas, against `pixels`.
-/// Returns the box as `[min_x, max_x, min_y, max_y]`, or `None` when the budget is spent.
-pub(crate) fn spend_pixels(
-    canvas: &Canvas,
-    corners: [[f32; 2]; 3],
-    pixels: &mut u64,
-) -> Option<[i64; 4]> {
+/// The bounding box of a triangle, clipped to a `width` by `height` canvas, as
+/// `[min_x, max_x, min_y, max_y]`.
+pub(crate) fn bounds(width: usize, height: usize, corners: [[f32; 2]; 3]) -> [i64; 4] {
     let [a, b, c] = corners;
-    let min_x = a[0].min(b[0]).min(c[0]).floor().max(0.0) as i64;
-    let max_x = a[0].max(b[0]).max(c[0]).ceil().min(canvas.width() as f32) as i64;
-    let min_y = a[1].min(b[1]).min(c[1]).floor().max(0.0) as i64;
-    let max_y = a[1].max(b[1]).max(c[1]).ceil().min(canvas.height() as f32) as i64;
-    let area = (max_x - min_x).max(0) as u64 * (max_y - min_y).max(0) as u64;
-    if area > *pixels {
-        *pixels = 0;
-        return None;
-    }
-    *pixels -= area;
-    Some([min_x, max_x, min_y, max_y])
+    [
+        a[0].min(b[0]).min(c[0]).floor().max(0.0) as i64,
+        a[0].max(b[0]).max(c[0]).ceil().min(width as f32) as i64,
+        a[1].min(b[1]).min(c[1]).floor().max(0.0) as i64,
+        a[1].max(b[1]).max(c[1]).ceil().min(height as f32) as i64,
+    ]
 }
 
-/// A connected line through `points`, each with its own paint.
-pub(crate) fn polyline(canvas: &mut Canvas, points: &[([f32; 2], Paint)], thick: bool) {
-    for pair in points.windows(2) {
-        line(canvas, pair[0].0, pair[1].0, pair[0].1, pair[1].1, thick);
-    }
-    if let Some((p, paint)) = points.last() {
-        dot(canvas, *p, *paint, thick);
-    }
-}
-
-/// A filled triangle with paint interpolated between its corners. Its bounding box is
-/// charged against the pixel budget `pixels`.
-pub(crate) fn triangle(canvas: &mut Canvas, corners: [([f32; 2], Paint); 3], pixels: &mut u64) {
-    let [(a, pa), (b, pb), (c, pc)] = corners;
-    if !(a.iter().chain(&b).chain(&c).all(|v| v.is_finite())) {
-        return;
-    }
+/// Calls `pixel` with each pixel whose center is inside the triangle, and its
+/// barycentric weights for the three corners.
+fn fill(
+    canvas: &mut Canvas,
+    corners: [[f32; 2]; 3],
+    mut pixel: impl FnMut(&mut Canvas, i64, i64, [f32; 3]),
+) {
+    let [a, b, c] = corners;
     let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
-    if area.abs() < 1e-6 {
+    if area.abs() < 1e-6 || !area.is_finite() {
         return;
     }
-    let Some([min_x, max_x, min_y, max_y]) = spend_pixels(canvas, [a, b, c], pixels) else {
-        return;
-    };
+    let [min_x, max_x, min_y, max_y] = bounds(canvas.width(), canvas.height(), corners);
     for y in min_y..max_y {
         for x in min_x..max_x {
             let p = [x as f32 + 0.5, y as f32 + 0.5];
@@ -192,14 +153,99 @@ pub(crate) fn triangle(canvas: &mut Canvas, corners: [([f32; 2], Paint); 3], pix
             if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
                 continue;
             }
-            let paint = Paint {
-                color: std::array::from_fn(|k| {
-                    pa.color[k] * w0 + pb.color[k] * w1 + pc.color[k] * w2
-                }),
-                alpha: pa.alpha * w0 + pb.alpha * w1 + pc.alpha * w2,
-                additive: pa.additive,
-            };
-            blend(canvas, x, y, paint);
+            pixel(canvas, x, y, [w0, w1, w2]);
+        }
+    }
+}
+
+/// The paint at barycentric weights `w` between three corner paints.
+fn mix(paints: [Paint; 3], w: [f32; 3]) -> Paint {
+    let [pa, pb, pc] = paints;
+    Paint {
+        color: std::array::from_fn(|k| {
+            pa.color[k] * w[0] + pb.color[k] * w[1] + pc.color[k] * w[2]
+        }),
+        alpha: pa.alpha * w[0] + pb.alpha * w[1] + pc.alpha * w[2],
+        additive: pa.additive,
+    }
+}
+
+/// A filled triangle with paint interpolated between its corners.
+pub(crate) fn triangle(canvas: &mut Canvas, corners: [[f32; 2]; 3], paints: [Paint; 3]) {
+    fill(canvas, corners, |canvas, x, y, w| {
+        blend(canvas, x, y, mix(paints, w));
+    });
+}
+
+/// A filled triangle that shows `previous` at the interpolated `uvs`, tinted by the
+/// interpolated paint.
+pub(crate) fn textured_triangle(
+    canvas: &mut Canvas,
+    previous: &Canvas,
+    corners: [[f32; 2]; 3],
+    uvs: [[f32; 2]; 3],
+    paints: [Paint; 3],
+) {
+    let [ua, ub, uc] = uvs;
+    fill(canvas, corners, |canvas, x, y, w| {
+        let u = ua[0] * w[0] + ub[0] * w[1] + uc[0] * w[2];
+        let v = ua[1] * w[0] + ub[1] * w[1] + uc[1] * w[2];
+        let texel = previous.sample(u, v, true);
+        let tint = mix(paints, w);
+        let paint = Paint {
+            color: std::array::from_fn(|k| texel[k] * tint.color[k]),
+            ..tint
+        };
+        blend(canvas, x, y, paint);
+    });
+}
+
+/// Fills a frame `thickness` pixels wide that starts `inset` pixels from the edges.
+pub(crate) fn frame(canvas: &mut Canvas, inset: usize, thickness: usize, paint: Paint) {
+    let (w, h) = (canvas.width(), canvas.height());
+    if thickness == 0 || paint.alpha <= 0.0 || inset * 2 >= w.min(h) {
+        return;
+    }
+    let outer_x = inset..w - inset;
+    let outer_y = inset..h - inset;
+    let inner_x = (inset + thickness).min(w)..w.saturating_sub(inset + thickness);
+    let inner_y = (inset + thickness).min(h)..h.saturating_sub(inset + thickness);
+    for y in outer_y {
+        for x in outer_x.clone() {
+            if inner_x.contains(&x) && inner_y.contains(&y) {
+                continue;
+            }
+            blend(canvas, x as i64, y as i64, paint);
+        }
+    }
+}
+
+/// Radius of the darkened center, as a fraction of the shorter side.
+pub(crate) const CENTER_RADIUS: f32 = 0.12;
+/// How much the very center is dimmed per step.
+pub(crate) const CENTER_DIM: f32 = 0.04;
+
+/// Dims a small area at the center, most at the very center.
+pub(crate) fn darken_center(canvas: &mut Canvas) {
+    let (w, h) = (canvas.width(), canvas.height());
+    let radius = CENTER_RADIUS * w.min(h) as f32;
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let (x0, x1) = (
+        (cx - radius).floor().max(0.0) as usize,
+        ((cx + radius).ceil() as usize).min(w),
+    );
+    let (y0, y1) = (
+        (cy - radius).floor().max(0.0) as usize,
+        ((cy + radius).ceil() as usize).min(h),
+    );
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            if d < radius {
+                let factor = 1.0 - CENTER_DIM * (1.0 - d / radius);
+                let p = canvas.get(x, y);
+                canvas.set(x, y, p.map(|c| c * factor));
+            }
         }
     }
 }
@@ -309,30 +355,12 @@ mod tests {
         };
         triangle(
             &mut canvas,
-            [([0.0, 0.0], red), ([20.0, 0.0], blue), ([0.0, 20.0], red)],
-            &mut { u64::MAX },
+            [[0.0, 0.0], [20.0, 0.0], [0.0, 20.0]],
+            [red, blue, red],
         );
         assert!(canvas.get(1, 1)[0] > 0.8);
         assert!(canvas.get(17, 1)[2] > 0.8);
         assert_eq!(canvas.get(18, 18), [0.0; 3]);
-    }
-
-    #[test]
-    fn triangles_stop_when_the_pixel_budget_is_spent() {
-        let mut canvas = Canvas::new(20, 20);
-        let corners = [
-            ([0.0, 0.0], WHITE),
-            ([20.0, 0.0], WHITE),
-            ([0.0, 20.0], WHITE),
-        ];
-        let mut pixels = 300;
-        triangle(&mut canvas, corners, &mut pixels);
-        assert_eq!(pixels, 0);
-        assert_eq!(canvas.get(1, 1), [0.0; 3]);
-        let mut pixels = 400;
-        triangle(&mut canvas, corners, &mut pixels);
-        assert_eq!(pixels, 0);
-        assert_eq!(canvas.get(1, 1), [1.0; 3]);
     }
 
     #[test]
@@ -344,19 +372,5 @@ mod tests {
         let mut off = Canvas::new(20, 20);
         line(&mut off, [-1e6, -50.0], [1e6, -50.0], WHITE, WHITE, false);
         assert!(off.pixels().iter().all(|p| *p == [0.0; 3]));
-    }
-
-    #[test]
-    fn lines_are_weaker_on_small_canvases() {
-        assert_eq!(line_weight(&Canvas::new(1920, 1080)), 1.0);
-        assert_eq!(line_weight(&Canvas::new(320, 180)), 0.5);
-        assert_eq!(line_weight(&Canvas::new(80, 48)), MIN_LINE_WEIGHT);
-    }
-
-    #[test]
-    fn screen_coordinates_put_y_up() {
-        let canvas = Canvas::new(100, 50);
-        assert_eq!(to_pixels(&canvas, 0.25, 1.0), [25.0, 0.0]);
-        assert_eq!(to_pixels(&canvas, 0.0, 0.0), [0.0, 50.0]);
     }
 }

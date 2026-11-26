@@ -1,8 +1,8 @@
 //! The built-in waveform: eight drawing modes selected by `wave_mode`.
 
 use crate::audio::Levels;
-use crate::canvas::Canvas;
-use crate::raster::{Paint, dot, line_weight, polyline, to_pixels};
+use crate::draw::DrawList;
+use crate::raster::Paint;
 use crate::vars::{FrameParams, Settings, V};
 
 /// Number of points the built-in waveform draws.
@@ -158,13 +158,13 @@ fn shapes(
 
 /// Draws the built-in waveform for this frame.
 pub(crate) fn draw_builtin(
-    canvas: &mut Canvas,
+    list: &mut DrawList,
     params: &FrameParams,
     settings: &Settings,
     input: &WaveInput<'_>,
 ) {
     let mut paint = wave_paint(params, settings, input.levels);
-    paint.alpha *= line_weight(canvas);
+    paint.alpha *= list.line_weight();
     if paint.alpha <= 0.0 {
         return;
     }
@@ -174,14 +174,14 @@ pub(crate) fn draw_builtin(
     for points in shapes(mode, params, settings, input) {
         let pixels: Vec<([f32; 2], Paint)> = points
             .iter()
-            .map(|p| (to_pixels(canvas, p[0], p[1]), paint))
+            .map(|p| (list.to_pixels(p[0], p[1]), paint))
             .collect();
         if dots {
             for (p, paint) in &pixels {
-                dot(canvas, *p, *paint, thick);
+                list.dot(*p, *paint, thick);
             }
         } else {
-            polyline(canvas, &pixels, thick);
+            list.polyline(&pixels, thick);
         }
     }
 }
@@ -189,6 +189,7 @@ pub(crate) fn draw_builtin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::Canvas;
     use crate::preset::Preset;
 
     fn setup(text: &str) -> (FrameParams, Settings) {
@@ -210,6 +211,17 @@ mod tests {
         }
     }
 
+    fn draw_on(
+        canvas: &mut Canvas,
+        params: &FrameParams,
+        settings: &Settings,
+        input: &WaveInput<'_>,
+    ) {
+        let mut list = DrawList::new(canvas.width(), canvas.height());
+        draw_builtin(&mut list, params, settings, input);
+        list.execute(canvas, &Canvas::new(canvas.width(), canvas.height()));
+    }
+
     fn lit(canvas: &Canvas) -> usize {
         canvas
             .pixels()
@@ -225,7 +237,7 @@ mod tests {
         for mode in 0..8 {
             let (params, settings) = setup(&format!("nWaveMode={mode}\nfWaveAlpha=1\n"));
             let mut canvas = Canvas::new(64, 48);
-            draw_builtin(
+            draw_on(
                 &mut canvas,
                 &params,
                 &settings,
@@ -245,7 +257,7 @@ mod tests {
         let silence = vec![0.0; 512];
         let (params, settings) = setup("nWaveMode=0\nfWaveAlpha=1\nwave_x=0.5\nwave_y=0.5\n");
         let mut canvas = Canvas::new(100, 100);
-        draw_builtin(
+        draw_on(
             &mut canvas,
             &params,
             &settings,
@@ -261,7 +273,7 @@ mod tests {
         let samples = vec![0.5; 512];
         let (params, settings) = setup("fWaveAlpha=0\n");
         let mut canvas = Canvas::new(32, 32);
-        draw_builtin(
+        draw_on(
             &mut canvas,
             &params,
             &settings,
@@ -282,14 +294,14 @@ mod tests {
             ..Levels::default()
         };
         let mut canvas = Canvas::new(32, 32);
-        draw_builtin(
+        draw_on(
             &mut canvas,
             &params,
             &settings,
             &input(&samples, &samples, quiet),
         );
         assert_eq!(lit(&canvas), 0);
-        draw_builtin(
+        draw_on(
             &mut canvas,
             &params,
             &settings,

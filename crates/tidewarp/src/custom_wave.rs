@@ -1,14 +1,14 @@
 //! Custom waves: up to four waves per preset, each placed point by point by its own code.
 
 use crate::audio::SPECTRUM_BINS;
-use crate::canvas::Canvas;
+use crate::draw::DrawList;
 use crate::eel::{Pool, Program};
 use crate::equations::{
     CodeError, InputSlots, Inputs, Q_COUNT, Shared, compile, numbered_slots, read_slots,
     write_slots,
 };
 use crate::preset::CustomWave;
-use crate::raster::{Paint, dot, line_weight, polyline, to_pixels};
+use crate::raster::Paint;
 
 pub(crate) const T_COUNT: usize = 8;
 const MAX_SAMPLES: usize = 512;
@@ -144,7 +144,7 @@ impl WaveRuntime {
     /// out, it draws only the points computed so far.
     pub(crate) fn draw(
         &mut self,
-        canvas: &mut Canvas,
+        list: &mut DrawList,
         inputs: &Inputs,
         q: &[f64; Q_COUNT],
         data: &WaveData<'_>,
@@ -173,7 +173,7 @@ impl WaveRuntime {
         write_slots(&mut self.point_pool, &self.point_q, &frame_q);
         write_slots(&mut self.point_pool, &self.point_t, &frame_t);
 
-        let weight = line_weight(canvas);
+        let weight = list.line_weight();
         let mut points = Vec::with_capacity(count);
         for i in 0..count {
             let sample = i as f64 / (count - 1) as f64;
@@ -201,15 +201,15 @@ impl WaveRuntime {
                 alpha: a.clamp(0.0, 1.0) as f32 * weight,
                 additive: s.additive,
             };
-            points.push((to_pixels(canvas, x, y), paint));
+            points.push((list.to_pixels(x, y), paint));
         }
 
         if s.dots {
             for (p, paint) in &points {
-                dot(canvas, *p, *paint, s.thick);
+                list.dot(*p, *paint, s.thick);
             }
         } else {
-            polyline(canvas, &points, s.thick);
+            list.polyline(&points, s.thick);
         }
     }
 
@@ -262,6 +262,7 @@ impl WaveRuntime {
 mod tests {
     use super::*;
     use crate::audio::Levels;
+    use crate::canvas::Canvas;
     use crate::preset::Preset;
 
     fn inputs() -> Inputs {
@@ -284,6 +285,19 @@ mod tests {
         ))
         .unwrap();
         WaveRuntime::compile(&preset.waves[0], 0).unwrap().unwrap()
+    }
+
+    fn draw_on(
+        wave: &mut WaveRuntime,
+        canvas: &mut Canvas,
+        inputs: &Inputs,
+        q: &[f64; Q_COUNT],
+        data: &WaveData<'_>,
+        shared: &mut Shared,
+    ) {
+        let mut list = DrawList::new(canvas.width(), canvas.height());
+        wave.draw(&mut list, inputs, q, data, shared);
+        list.execute(canvas, &Canvas::new(canvas.width(), canvas.height()));
     }
 
     fn lit(canvas: &Canvas) -> usize {
@@ -315,7 +329,14 @@ mod tests {
         };
         let mut canvas = Canvas::new(64, 64);
         let mut shared = Shared::new(1);
-        wave.draw(&mut canvas, &inputs(), &[0.0; Q_COUNT], &data, &mut shared);
+        draw_on(
+            &mut wave,
+            &mut canvas,
+            &inputs(),
+            &[0.0; Q_COUNT],
+            &data,
+            &mut shared,
+        );
         assert!((0..60).all(|x| canvas.get(x, 32)[0] > 0.0));
     }
 
@@ -331,7 +352,14 @@ mod tests {
         };
         let mut canvas = Canvas::new(64, 64);
         let mut shared = Shared::new(1);
-        wave.draw(&mut canvas, &inputs(), &[0.0; Q_COUNT], &data, &mut shared);
+        draw_on(
+            &mut wave,
+            &mut canvas,
+            &inputs(),
+            &[0.0; Q_COUNT],
+            &data,
+            &mut shared,
+        );
         assert!((1..60).all(|y| canvas.get(16, y)[0] > 0.0));
         assert_eq!(
             lit(&canvas),
@@ -358,7 +386,14 @@ mod tests {
         };
         for _ in 0..2 {
             let mut canvas = Canvas::new(100, 100);
-            wave.draw(&mut canvas, &inputs(), &[0.0; Q_COUNT], &data, &mut shared);
+            draw_on(
+                &mut wave,
+                &mut canvas,
+                &inputs(),
+                &[0.0; Q_COUNT],
+                &data,
+                &mut shared,
+            );
             // t1 resets to its init value each frame, so the wave stays at x = 0.85.
             assert!(canvas.get(85, 50)[0] > 0.0);
         }
@@ -376,10 +411,10 @@ mod tests {
         let mut q = [0.0; Q_COUNT];
         let mut shared = Shared::new(1);
         let mut canvas = Canvas::new(32, 32);
-        wave.draw(&mut canvas, &inputs(), &q, &data, &mut shared);
+        draw_on(&mut wave, &mut canvas, &inputs(), &q, &data, &mut shared);
         assert_eq!(lit(&canvas), 0);
         q[2] = 1.0;
-        wave.draw(&mut canvas, &inputs(), &q, &data, &mut shared);
+        draw_on(&mut wave, &mut canvas, &inputs(), &q, &data, &mut shared);
         assert!(lit(&canvas) > 0);
     }
 
@@ -396,7 +431,14 @@ mod tests {
         };
         let mut canvas = Canvas::new(50, 50);
         let mut shared = Shared::new(1);
-        wave.draw(&mut canvas, &inputs(), &[0.0; Q_COUNT], &data, &mut shared);
+        draw_on(
+            &mut wave,
+            &mut canvas,
+            &inputs(),
+            &[0.0; Q_COUNT],
+            &data,
+            &mut shared,
+        );
         // y = 0.8 is about ten pixels below the top.
         assert!(canvas.get(25, 9)[0] > 0.0 || canvas.get(25, 10)[0] > 0.0);
     }
@@ -412,7 +454,14 @@ mod tests {
         };
         let mut canvas = Canvas::new(32, 32);
         let mut shared = Shared::new(1);
-        wave.draw(&mut canvas, &inputs(), &[0.0; Q_COUNT], &data, &mut shared);
+        draw_on(
+            &mut wave,
+            &mut canvas,
+            &inputs(),
+            &[0.0; Q_COUNT],
+            &data,
+            &mut shared,
+        );
         assert!(lit(&canvas) > 0);
     }
 
@@ -427,7 +476,14 @@ mod tests {
         };
         let mut canvas = Canvas::new(32, 32);
         let mut shared = Shared::new(1);
-        wave.draw(&mut canvas, &inputs(), &[0.0; Q_COUNT], &data, &mut shared);
+        draw_on(
+            &mut wave,
+            &mut canvas,
+            &inputs(),
+            &[0.0; Q_COUNT],
+            &data,
+            &mut shared,
+        );
         assert_eq!(lit(&canvas), 0);
     }
 }

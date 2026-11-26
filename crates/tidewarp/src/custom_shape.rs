@@ -1,14 +1,14 @@
 //! Custom shapes: filled, bordered polygons, optionally textured with the previous frame.
 
-use crate::canvas::Canvas;
 use crate::custom_wave::T_COUNT;
+use crate::draw::DrawList;
 use crate::eel::{Pool, Program};
 use crate::equations::{
     CodeError, InputSlots, Inputs, Q_COUNT, Shared, compile, numbered_slots, read_slots,
     write_slots,
 };
 use crate::preset::CustomShape;
-use crate::raster::{Paint, blend, line_weight, polyline, spend_pixels, to_pixels, triangle};
+use crate::raster::Paint;
 
 const MAX_INSTANCES: usize = 1024;
 
@@ -138,8 +138,7 @@ impl ShapeRuntime {
     /// the step's fuel or the pixel budget `pixels` runs out.
     pub(crate) fn draw(
         &mut self,
-        canvas: &mut Canvas,
-        previous: &Canvas,
+        list: &mut DrawList,
         inputs: &Inputs,
         q: &[f64; Q_COUNT],
         shared: &mut Shared,
@@ -157,7 +156,7 @@ impl ShapeRuntime {
                 return;
             }
             let values = read_slots(&self.pool, &self.vars);
-            draw_shape(canvas, previous, &values, pixels);
+            draw_shape(list, &values, pixels);
         }
     }
 }
@@ -171,7 +170,7 @@ fn paint(values: &[f64; 22], channels: [S; 4], additive: bool) -> Paint {
     }
 }
 
-fn draw_shape(canvas: &mut Canvas, previous: &Canvas, v: &[f64; 22], pixels: &mut u64) {
+fn draw_shape(list: &mut DrawList, v: &[f64; 22], pixels: &mut u64) {
     let get = |s: S| v[s as usize];
     let sides = get(S::Sides).clamp(3.0, 100.0).floor() as usize;
     let additive = get(S::Additive) != 0.0;
@@ -182,9 +181,9 @@ fn draw_shape(canvas: &mut Canvas, previous: &Canvas, v: &[f64; 22], pixels: &mu
         [S::BorderR, S::BorderG, S::BorderB, S::BorderA],
         additive,
     );
-    border_paint.alpha *= line_weight(canvas);
-    let (width, height) = (canvas.width() as f32, canvas.height() as f32);
-    let center = to_pixels(canvas, get(S::X), get(S::Y));
+    border_paint.alpha *= list.line_weight();
+    let (width, height) = (list.width() as f32, list.height() as f32);
+    let center = list.to_pixels(get(S::X), get(S::Y));
     let radius = (get(S::Rad) as f32).max(0.0) * width.min(height);
     if !(center[0].is_finite() && center[1].is_finite() && radius.is_finite()) {
         return;
@@ -212,72 +211,14 @@ fn draw_shape(canvas: &mut Canvas, previous: &Canvas, v: &[f64; 22], pixels: &mu
             [0.5 + dx * cos - dy * sin, 0.5 + dx * sin + dy * cos]
         };
         for pair in rim.windows(2) {
-            if textured {
-                textured_triangle(
-                    canvas,
-                    previous,
-                    [
-                        (center, uv(center), center_paint),
-                        (pair[0], uv(pair[0]), rim_paint),
-                        (pair[1], uv(pair[1]), rim_paint),
-                    ],
-                    pixels,
-                );
-            } else {
-                triangle(
-                    canvas,
-                    [
-                        (center, center_paint),
-                        (pair[0], rim_paint),
-                        (pair[1], rim_paint),
-                    ],
-                    pixels,
-                );
-            }
+            let corners = [center, pair[0], pair[1]];
+            let uvs = textured.then(|| corners.map(uv));
+            list.triangle(corners, [center_paint, rim_paint, rim_paint], uvs, pixels);
         }
     }
     if border_paint.alpha > 0.0 {
         let points: Vec<_> = rim.iter().map(|p| (*p, border_paint)).collect();
-        polyline(canvas, &points, get(S::Thick) != 0.0);
-    }
-}
-
-/// A filled triangle that shows the previous frame, tinted by the interpolated paint.
-fn textured_triangle(
-    canvas: &mut Canvas,
-    previous: &Canvas,
-    corners: [([f32; 2], [f32; 2], Paint); 3],
-    pixels: &mut u64,
-) {
-    let [(a, ua, pa), (b, ub, pb), (c, uc, pc)] = corners;
-    let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
-    if area.abs() < 1e-6 || !area.is_finite() {
-        return;
-    }
-    let Some([min_x, max_x, min_y, max_y]) = spend_pixels(canvas, [a, b, c], pixels) else {
-        return;
-    };
-    for y in min_y..max_y {
-        for x in min_x..max_x {
-            let p = [x as f32 + 0.5, y as f32 + 0.5];
-            let w0 = ((b[0] - p[0]) * (c[1] - p[1]) - (c[0] - p[0]) * (b[1] - p[1])) / area;
-            let w1 = ((c[0] - p[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (c[1] - p[1])) / area;
-            let w2 = 1.0 - w0 - w1;
-            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-                continue;
-            }
-            let u = ua[0] * w0 + ub[0] * w1 + uc[0] * w2;
-            let v = ua[1] * w0 + ub[1] * w1 + uc[1] * w2;
-            let texel = previous.sample(u, v, true);
-            let tint: [f32; 3] =
-                std::array::from_fn(|k| pa.color[k] * w0 + pb.color[k] * w1 + pc.color[k] * w2);
-            let paint = Paint {
-                color: std::array::from_fn(|k| texel[k] * tint[k]),
-                alpha: pa.alpha * w0 + pb.alpha * w1 + pc.alpha * w2,
-                additive: pa.additive,
-            };
-            blend(canvas, x, y, paint);
-        }
+        list.polyline(&points, get(S::Thick) != 0.0);
     }
 }
 
@@ -285,6 +226,7 @@ fn textured_triangle(
 mod tests {
     use super::*;
     use crate::audio::Levels;
+    use crate::canvas::Canvas;
     use crate::preset::Preset;
 
     fn inputs() -> Inputs {
@@ -309,17 +251,14 @@ mod tests {
     }
 
     fn draw(shape: &mut ShapeRuntime, previous: &Canvas) -> Canvas {
-        let mut canvas = Canvas::new(100, 100);
+        let mut list = DrawList::new(100, 100);
         let mut shared = Shared::new(1);
         shape.init(&inputs(), &[0.0; Q_COUNT], &mut shared);
-        shape.draw(
-            &mut canvas,
-            previous,
-            &inputs(),
-            &[0.0; Q_COUNT],
-            &mut shared,
-            &mut { u64::MAX },
-        );
+        shape.draw(&mut list, &inputs(), &[0.0; Q_COUNT], &mut shared, &mut {
+            u64::MAX
+        });
+        let mut canvas = Canvas::new(100, 100);
+        list.execute(&mut canvas, previous);
         canvas
     }
 
@@ -328,13 +267,12 @@ mod tests {
         let mut s = shape(
             "shapecode_0_num_inst=1024\nshapecode_0_sides=100\nshapecode_0_rad=5\nshapecode_0_a2=1\n",
         );
-        let mut canvas = Canvas::new(100, 100);
+        let mut list = DrawList::new(100, 100);
         let mut shared = Shared::new(1);
         let mut pixels = 16 * 100 * 100;
         let start = std::time::Instant::now();
         s.draw(
-            &mut canvas,
-            &Canvas::new(100, 100),
+            &mut list,
             &inputs(),
             &[0.0; Q_COUNT],
             &mut shared,

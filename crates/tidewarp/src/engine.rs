@@ -8,7 +8,8 @@ use crate::comfort::{CALM_BLEND_SECONDS, ComfortMode, FlashLimiter, MotionLimite
 use crate::composite::{composite, write_rgba};
 use crate::custom_shape::ShapeRuntime;
 use crate::custom_wave::{WaveData, WaveRuntime};
-use crate::decor::{borders, darken_center, motion_vectors};
+use crate::decor::{borders, motion_vectors};
+use crate::draw::{DrawList, Prim};
 use crate::equations::{CodeError, Inputs, PresetCode, STEP_FUEL, Shared};
 use crate::preset::{CUSTOM_SLOTS, ParseError, Preset};
 use crate::vars::{FrameParams, Settings, V};
@@ -153,6 +154,8 @@ struct Instance {
     previous: Canvas,
     mesh: Mesh,
     params: FrameParams,
+    /// What the last step drew on top of the warped image.
+    draw: DrawList,
     motion: MotionLimiter,
     motion_scale: f64,
 }
@@ -176,6 +179,7 @@ impl Instance {
             previous: Canvas::new(w, h),
             mesh: Mesh::new(config.mesh_x as usize, config.mesh_y as usize),
             params: FrameParams::default(),
+            draw: DrawList::new(w, h),
             motion: MotionLimiter::default(),
             motion_scale: 1.0,
         }
@@ -219,8 +223,9 @@ impl Instance {
             decay,
             self.params.on(V::wrap),
         );
+        self.draw.clear(self.canvas.width(), self.canvas.height());
         if self.params.on(V::darken_center) {
-            darken_center(&mut self.canvas);
+            self.draw.push(Prim::DarkenCenter);
         }
 
         let wave_input = WaveInput {
@@ -231,7 +236,7 @@ impl Instance {
             time: inputs.time,
             aspect: w / h,
         };
-        draw_builtin(&mut self.canvas, &self.params, &t.settings, &wave_input);
+        draw_builtin(&mut self.draw, &self.params, &t.settings, &wave_input);
         let q = *t.code.frame_q();
         let data = WaveData {
             left: input.left,
@@ -239,21 +244,15 @@ impl Instance {
             spectrum: input.spectrum,
         };
         for wave in t.waves.iter_mut().flatten() {
-            wave.draw(&mut self.canvas, inputs, &q, &data, shared);
+            wave.draw(&mut self.draw, inputs, &q, &data, shared);
         }
         let mut pixels = SHAPE_PIXELS_PER_AREA * (w * h) as u64;
         for shape in t.shapes.iter_mut().flatten() {
-            shape.draw(
-                &mut self.canvas,
-                &self.previous,
-                inputs,
-                &q,
-                shared,
-                &mut pixels,
-            );
+            shape.draw(&mut self.draw, inputs, &q, shared, &mut pixels);
         }
-        motion_vectors(&mut self.canvas, &self.params, &self.mesh);
-        borders(&mut self.canvas, &self.params);
+        motion_vectors(&mut self.draw, &self.params, &self.mesh);
+        borders(&mut self.draw, &self.params);
+        self.draw.execute(&mut self.canvas, &self.previous);
     }
 }
 
