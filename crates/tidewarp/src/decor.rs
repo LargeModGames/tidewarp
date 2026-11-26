@@ -44,7 +44,8 @@ fn frame(canvas: &mut Canvas, inset: usize, thickness: usize, paint: Paint) {
 /// Draws the outer border at the edges and the inner border just inside it.
 pub(crate) fn borders(canvas: &mut Canvas, params: &FrameParams) {
     let side = canvas.width().min(canvas.height()) as f64;
-    let thickness = |v: V| (params.get(v).clamp(0.0, 0.5) * side).round() as usize;
+    // A border thinner than a pixel still draws one pixel, so small canvases keep it.
+    let thickness = |v: V| (params.get(v).clamp(0.0, 0.5) * side).ceil() as usize;
     let outer = thickness(V::ob_size);
     let inner = thickness(V::ib_size);
     frame(
@@ -131,6 +132,14 @@ mod tests {
         assert_eq!(canvas.get(5, 25), [0.0, 0.0, 1.0]);
         assert_eq!(canvas.get(9, 25), [0.0, 0.0, 1.0]);
         assert_eq!(canvas.get(25, 25), [0.0; 3]);
+    }
+
+    #[test]
+    fn a_border_thinner_than_a_pixel_still_draws_one_pixel() {
+        let mut canvas = Canvas::new(90, 90);
+        borders(&mut canvas, &params("ib_size=0.005\nib_r=1\nib_a=1\n"));
+        assert_eq!(canvas.get(0, 45), [1.0, 0.0, 0.0]);
+        assert_eq!(canvas.get(1, 45), [0.0; 3]);
     }
 
     #[test]
