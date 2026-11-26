@@ -21,13 +21,15 @@ pub const STEP_SECONDS: f64 = 1.0 / 30.0;
 const MAX_STEPS_PER_RENDER: u32 = 4;
 /// Custom shapes may test this many times the canvas area in pixels per step, all together.
 const SHAPE_PIXELS_PER_AREA: u64 = 16;
+/// Width and height are limited to this many pixels.
+pub const MAX_SIDE: u32 = 4096;
 
 /// Engine settings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
-    /// Width of the rendered image in pixels.
+    /// Width of the rendered image in pixels, from 1 to [`MAX_SIDE`].
     pub width: u32,
-    /// Height of the rendered image in pixels.
+    /// Height of the rendered image in pixels, from 1 to [`MAX_SIDE`].
     pub height: u32,
     /// Columns of the warp mesh. More columns give finer motion and cost more time.
     pub mesh_x: u32,
@@ -145,6 +147,7 @@ struct Template {
 /// A running preset with its own feedback image.
 #[derive(Debug, Clone)]
 struct Instance {
+    id: PresetId,
     template: Template,
     canvas: Canvas,
     previous: Canvas,
@@ -164,9 +167,10 @@ struct StepInput<'a> {
 }
 
 impl Instance {
-    fn new(template: Template, config: &Config) -> Instance {
+    fn new(id: PresetId, template: Template, config: &Config) -> Instance {
         let (w, h) = (config.width as usize, config.height as usize);
         Instance {
+            id,
             template,
             canvas: Canvas::new(w, h),
             previous: Canvas::new(w, h),
@@ -258,7 +262,8 @@ pub struct Engine {
     config: Config,
     audio: Audio,
     shared: Shared,
-    templates: Vec<Template>,
+    /// Loaded presets by id; `None` after [`Engine::unload_preset`].
+    templates: Vec<Option<Template>>,
     active: Option<Instance>,
     /// The preset being faded out, with the blend's elapsed and total seconds.
     fading: Option<(Instance, f64, f64)>,
@@ -287,8 +292,8 @@ impl Engine {
     /// Creates an engine with no preset loaded.
     pub fn new(config: Config) -> Engine {
         let config = Config {
-            width: config.width.max(1),
-            height: config.height.max(1),
+            width: config.width.clamp(1, MAX_SIDE),
+            height: config.height.clamp(1, MAX_SIDE),
             mesh_x: config.mesh_x.clamp(1, 192),
             mesh_y: config.mesh_y.clamp(1, 144),
             ..config
@@ -336,12 +341,12 @@ impl Engine {
             waves[i] = WaveRuntime::compile(&preset.waves[i], i)?;
             shapes[i] = ShapeRuntime::compile(&preset.shapes[i], i)?;
         }
-        self.templates.push(Template {
+        self.templates.push(Some(Template {
             code,
             waves,
             shapes,
             settings,
-        });
+        }));
         Ok(PresetId(self.templates.len() - 1))
     }
 
@@ -358,12 +363,21 @@ impl Engine {
         let template = self
             .templates
             .get(id.0)
+            .and_then(Option::as_ref)
             .cloned()
             .ok_or(Error::UnknownPreset)?;
-        let mut instance = Instance::new(template, &self.config);
+        let mut instance = Instance::new(id, template, &self.config);
         let inputs = self.inputs();
         instance.init(&inputs, &mut self.shared);
-        let old = self.active.replace(instance);
+        let current = self.active.replace(instance);
+        // During a blend, the preset that is more visible now becomes the one to fade out.
+        let old = match (self.fading.take(), current) {
+            (Some((fading, elapsed, total)), Some(current)) if elapsed / total < 0.5 => {
+                drop(current);
+                Some(fading)
+            }
+            (_, current) => current,
+        };
         self.fading = match (transition, old) {
             (Transition::Blend(seconds), Some(old)) if seconds > 0.0 && seconds.is_finite() => {
                 if let Some(active) = self.active.as_mut() {
@@ -382,16 +396,33 @@ impl Engine {
         self.audio.push(interleaved, channels, sample_rate);
     }
 
-    /// Changes the image size. The running presets start again from a black image.
+    /// Changes the image size, from 1 to [`MAX_SIDE`] per side. The running presets keep
+    /// their image, scaled to the new size.
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.config.width = width.max(1);
-        self.config.height = height.max(1);
+        self.config.width = width.clamp(1, MAX_SIDE);
+        self.config.height = height.clamp(1, MAX_SIDE);
         let (w, h) = (self.config.width as usize, self.config.height as usize);
         let fading = self.fading.as_mut().map(|(i, _, _)| i);
         for instance in self.active.iter_mut().chain(fading) {
-            instance.canvas = Canvas::new(w, h);
-            instance.previous = Canvas::new(w, h);
+            instance.canvas = instance.canvas.resized(w, h);
+            instance.previous = instance.previous.resized(w, h);
         }
+    }
+
+    /// Frees a loaded preset. A running copy keeps playing; the id stops working.
+    pub fn unload_preset(&mut self, id: PresetId) -> Result<(), Error> {
+        match self.templates.get_mut(id.0) {
+            Some(slot @ Some(_)) => {
+                *slot = None;
+                Ok(())
+            }
+            _ => Err(Error::UnknownPreset),
+        }
+    }
+
+    /// The preset that is playing, or fading in, now.
+    pub fn current_preset(&self) -> Option<PresetId> {
+        self.active.as_ref().map(|a| a.id)
     }
 
     fn inputs(&self) -> Inputs {
@@ -444,7 +475,8 @@ impl Engine {
         stride: usize,
     ) -> Result<FrameInfo, Error> {
         let (w, h) = (self.config.width as usize, self.config.height as usize);
-        if stride < w * 4 || rgba.len() < stride * (h - 1) + w * 4 {
+        let needed = stride.checked_mul(h - 1).and_then(|n| n.checked_add(w * 4));
+        if stride < w * 4 || needed.is_none_or(|n| rgba.len() < n) {
             return Err(Error::BufferTooSmall);
         }
 
@@ -478,7 +510,7 @@ impl Engine {
             }
         }
         let mut flash_limited = false;
-        if steps > 0 {
+        if steps > 0 || self.flash.shown().len() != self.colors.len() {
             flash_limited = self
                 .flash
                 .apply(&mut self.colors, w, h, self.config.comfort);
@@ -699,6 +731,80 @@ mod tests {
                 .motion_scale,
             1.0
         );
+    }
+
+    #[test]
+    fn a_huge_stride_is_an_error_not_an_overflow() {
+        let mut engine = engine();
+        let mut rgba = vec![0u8; 64 * 36 * 4];
+        assert_eq!(
+            engine
+                .render_into(0.0, &mut rgba, usize::MAX / 2)
+                .unwrap_err(),
+            Error::BufferTooSmall
+        );
+    }
+
+    #[test]
+    fn sizes_are_limited() {
+        let mut engine = Engine::new(Config {
+            width: u32::MAX,
+            height: 0,
+            ..Config::default()
+        });
+        assert_eq!(
+            (engine.config().width, engine.config().height),
+            (MAX_SIDE, 1)
+        );
+        engine.resize(0, u32::MAX);
+        assert_eq!(
+            (engine.config().width, engine.config().height),
+            (1, MAX_SIDE)
+        );
+    }
+
+    #[test]
+    fn resize_keeps_the_image() {
+        let mut engine = engine();
+        let id = engine.load_preset(SIMPLE).unwrap();
+        engine.switch_to(id, Transition::Cut).unwrap();
+        engine.push_pcm(&tone(2048), 2, 44_100);
+        for frame in 0..10 {
+            render(&mut engine, f64::from(frame) / 30.0);
+        }
+        engine.resize(32, 18);
+        let mut rgba = vec![0u8; 32 * 18 * 4];
+        engine.render_into(10.0 / 30.0, &mut rgba, 32 * 4).unwrap();
+        assert!(rgba.chunks(4).any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0));
+    }
+
+    #[test]
+    fn unloaded_presets_cannot_start_but_running_ones_continue() {
+        let mut engine = engine();
+        let id = engine.load_preset(SIMPLE).unwrap();
+        engine.switch_to(id, Transition::Cut).unwrap();
+        engine.unload_preset(id).unwrap();
+        assert_eq!(engine.unload_preset(id).unwrap_err(), Error::UnknownPreset);
+        assert_eq!(
+            engine.switch_to(id, Transition::Cut).unwrap_err(),
+            Error::UnknownPreset
+        );
+        assert_eq!(engine.current_preset(), Some(id));
+        render(&mut engine, 0.0);
+    }
+
+    #[test]
+    fn switching_early_in_a_blend_keeps_fading_out_the_visible_preset() {
+        let mut engine = engine();
+        let a = engine.load_preset(SIMPLE).unwrap();
+        let b = engine.load_preset("zoom=1\n").unwrap();
+        let c = engine.load_preset("zoom=1.01\n").unwrap();
+        engine.switch_to(a, Transition::Cut).unwrap();
+        engine.switch_to(b, Transition::Blend(2.0)).unwrap();
+        render(&mut engine, 0.0);
+        engine.switch_to(c, Transition::Blend(2.0)).unwrap();
+        assert_eq!(engine.current_preset(), Some(c));
+        assert!(matches!(engine.fading, Some((ref old, _, _)) if old.id == a));
     }
 
     #[test]

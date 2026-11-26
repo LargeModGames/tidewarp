@@ -12,6 +12,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 - `Engine`: loads `.milk` preset text, takes interleaved PCM at any sample rate, and
   renders RGBA into a buffer the host owns, at a fixed 30 simulation steps per second.
+  `unload_preset` frees a preset, `current_preset` names the one playing, and images
+  are limited to `MAX_SIDE` pixels per side.
 - The preset format: settings, init, per-frame and per-vertex code, up to four custom
   waves and four custom shapes.
 - The EEL expression language, including `megabuf`, `gmegabuf`, `reg00`-`reg99`, `loop`

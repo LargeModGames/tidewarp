@@ -45,6 +45,20 @@ impl Canvas {
         self.pixels.fill(color);
     }
 
+    /// A copy of the image scaled to a new size.
+    pub(crate) fn resized(&self, width: usize, height: usize) -> Canvas {
+        let mut out = Canvas::new(width, height);
+        let (w, h) = (out.width, out.height);
+        for y in 0..h {
+            for x in 0..w {
+                let u = (x as f32 + 0.5) / w as f32;
+                let v = (y as f32 + 0.5) / h as f32;
+                out.set(x, y, self.sample(u, v, false));
+            }
+        }
+        out
+    }
+
     /// Bilinear sample at texture coordinates in `[0, 1]`, wrapping or clamping at the edges.
     pub(crate) fn sample(&self, u: f32, v: f32, wrap: bool) -> Rgb {
         if !(u.is_finite() && v.is_finite()) {

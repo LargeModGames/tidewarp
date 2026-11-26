@@ -43,5 +43,5 @@ mod warp;
 mod waves;
 
 pub use comfort::ComfortMode;
-pub use engine::{Config, Engine, Error, FrameInfo, PresetId, STEP_SECONDS, Transition};
+pub use engine::{Config, Engine, Error, FrameInfo, MAX_SIDE, PresetId, STEP_SECONDS, Transition};
 pub use preset::ParseError;
