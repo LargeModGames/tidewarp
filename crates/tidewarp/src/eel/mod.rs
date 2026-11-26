@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+mod eval;
 mod lexer;
 mod parser;
 
