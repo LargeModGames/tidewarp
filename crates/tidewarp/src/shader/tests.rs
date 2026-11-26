@@ -351,12 +351,25 @@ fn turning_matrices_move_smoothly_and_faster_by_family() {
 }
 
 #[test]
-fn roam_values_follow_the_guide() {
+fn roam_values_match_milkdrop_2_samples() {
+    // Read from MilkDrop 2 screenshots at shader time 5.69 s.
     let mut clock = ShaderClock::new(1);
     let mut values = FrameValues::default();
-    clock.fill(0.0, 0, &mut values);
-    assert_eq!(values.roam_cos, [1.0; 4]);
-    assert_eq!(values.slow_roam_sin, [0.5; 4]);
-    clock.fill(1.0, 60, &mut values);
-    assert!((values.roam_cos[0] - (0.5 + 0.5 * 0.3f32.cos())).abs() < 1e-6);
+    clock.fill(5.69, 341, &mut values);
+    let close = |a: [f32; 4], b: [f32; 2]| (a[0] - b[0]).abs() < 0.04 && (a[1] - b[1]).abs() < 0.04;
+    assert!(
+        close(values.roam_sin, [0.537, 0.016]),
+        "{:?}",
+        values.roam_sin
+    );
+    assert!(
+        close(values.roam_cos, [0.000, 0.620]),
+        "{:?}",
+        values.roam_cos
+    );
+    assert!(
+        close(values.slow_roam_sin, [0.702, 0.098]),
+        "{:?}",
+        values.slow_roam_sin
+    );
 }

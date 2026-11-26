@@ -16,6 +16,22 @@ const SPEEDS: [f64; 4] = [0.04, 0.25, 1.2, 5.0];
 /// Largest translation component of a rotation matrix.
 const SHIFT: f64 = 0.5;
 
+/// (speed in radians per second, phase at time 0) of `roam_sin` and `roam_cos` x to w,
+/// fitted to a time chart of MilkDrop 2's own values.
+const ROAM: [(f64, f64); 4] = [
+    (0.315, 1.309),
+    (1.294, 3.898),
+    (5.065, 2.547),
+    (20.035, 5.553),
+];
+/// The same for `slow_roam_*`: the guide's speeds, phases fitted as for [`ROAM`].
+const SLOW_ROAM: [(f64, f64); 4] = [
+    (0.005, 2.749),
+    (0.008, 5.245),
+    (0.013, 4.477),
+    (0.022, 3.805),
+];
+
 /// Seeded values for the shader uniforms of one preset.
 #[derive(Debug, Clone)]
 pub(crate) struct ShaderClock {
@@ -70,13 +86,13 @@ impl ShaderClock {
         values.rand_preset = self.rand_preset;
         let mut draw = Draw::new(self.seed, frame.wrapping_add(1));
         values.rand_frame = std::array::from_fn(|_| draw.unit() as f32);
-        let roam = |speeds: [f64; 4], f: fn(f64) -> f64| {
-            speeds.map(|s| (0.5 + 0.5 * f((t * s) % TAU)) as f32)
+        let roam = |waves: [(f64, f64); 4], f: fn(f64) -> f64| {
+            waves.map(|(speed, phase)| (0.5 + 0.5 * f((t * speed + phase) % TAU)) as f32)
         };
-        values.roam_cos = roam([0.3, 1.3, 5.0, 20.0], f64::cos);
-        values.roam_sin = roam([0.3, 1.3, 5.0, 20.0], f64::sin);
-        values.slow_roam_cos = roam([0.005, 0.008, 0.013, 0.022], f64::cos);
-        values.slow_roam_sin = roam([0.005, 0.008, 0.013, 0.022], f64::sin);
+        values.roam_cos = roam(ROAM, f64::cos);
+        values.roam_sin = roam(ROAM, f64::sin);
+        values.slow_roam_cos = roam(SLOW_ROAM, f64::cos);
+        values.slow_roam_sin = roam(SLOW_ROAM, f64::sin);
         values.rot[..4].copy_from_slice(&self.statics);
         for (slot, motion) in values.rot[4..20].iter_mut().zip(&self.motions) {
             *slot = motion.at(t);
