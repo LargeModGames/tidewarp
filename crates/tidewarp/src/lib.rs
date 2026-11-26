@@ -6,6 +6,7 @@
 
 mod audio;
 mod canvas;
+mod comfort;
 mod composite;
 mod custom_shape;
 mod custom_wave;
@@ -19,5 +20,6 @@ mod vars;
 mod warp;
 mod waves;
 
+pub use comfort::ComfortMode;
 pub use engine::{Config, Engine, Error, FrameInfo, PresetId, STEP_SECONDS, Transition};
 pub use preset::ParseError;

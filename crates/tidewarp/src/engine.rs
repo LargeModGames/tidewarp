@@ -4,6 +4,7 @@ use std::fmt;
 
 use crate::audio::{Audio, WINDOW};
 use crate::canvas::{Canvas, Rgb};
+use crate::comfort::{CALM_BLEND_SECONDS, ComfortMode, FlashLimiter, MotionLimiter};
 use crate::composite::{composite, write_rgba};
 use crate::custom_shape::ShapeRuntime;
 use crate::custom_wave::{WaveData, WaveRuntime};
@@ -36,6 +37,8 @@ pub struct Config {
     /// Load presets with shader code and render them without their shaders.
     /// When false, such presets fail to load with [`Error::NeedsShaders`].
     pub allow_shader_presets: bool,
+    /// Limits on motion speed and flashing.
+    pub comfort: ComfortMode,
 }
 
 impl Default for Config {
@@ -47,6 +50,7 @@ impl Default for Config {
             mesh_y: 36,
             seed: 0,
             allow_shader_presets: false,
+            comfort: ComfortMode::Standard,
         }
     }
 }
@@ -70,6 +74,10 @@ pub enum Transition {
 pub struct FrameInfo {
     /// Simulation steps that ran during this call.
     pub steps: u32,
+    /// How much the comfort limit scaled the motion down: 1 means not at all.
+    pub motion_scale: f64,
+    /// True when the comfort limit slowed down a brightness change.
+    pub flash_limited: bool,
 }
 
 /// Why the engine could not load a preset or render a frame.
@@ -141,14 +149,17 @@ struct Instance {
     previous: Canvas,
     mesh: Mesh,
     params: FrameParams,
+    motion: MotionLimiter,
+    motion_scale: f64,
 }
 
-/// Audio and timing shared by all running presets during one step.
+/// Audio, timing and comfort settings shared by all running presets during one step.
 struct StepInput<'a> {
     inputs: Inputs,
     left: &'a [f32],
     right: &'a [f32],
     spectrum: &'a [f32],
+    comfort: ComfortMode,
 }
 
 impl Instance {
@@ -160,6 +171,8 @@ impl Instance {
             previous: Canvas::new(w, h),
             mesh: Mesh::new(config.mesh_x as usize, config.mesh_y as usize),
             params: FrameParams::default(),
+            motion: MotionLimiter::default(),
+            motion_scale: 1.0,
         }
     }
 
@@ -186,8 +199,11 @@ impl Instance {
             speed: t.settings.warp_speed,
             scale: t.settings.warp_scale,
         };
-        self.mesh
-            .compute(&mut t.code, globals, rng, clock, [w / side, h / side]);
+        let aspect = [w / side, h / side];
+        self.mesh.compute(&mut t.code, globals, rng, clock, aspect);
+        self.motion_scale = self
+            .motion
+            .apply(&mut self.mesh, aspect, inputs.fps, input.comfort);
 
         std::mem::swap(&mut self.canvas, &mut self.previous);
         let decay = self.params.get(V::decay).clamp(0.0, 1.0) as f32;
@@ -245,6 +261,7 @@ pub struct Engine {
     right: Vec<f32>,
     colors: Vec<Rgb>,
     fade_colors: Vec<Rgb>,
+    flash: FlashLimiter,
 }
 
 impl fmt::Debug for Engine {
@@ -283,7 +300,13 @@ impl Engine {
             right: vec![0.0; WINDOW],
             colors: Vec::new(),
             fade_colors: Vec::new(),
+            flash: FlashLimiter::default(),
         }
+    }
+
+    /// Changes the comfort limits from the next step on.
+    pub fn set_comfort(&mut self, mode: ComfortMode) {
+        self.config.comfort = mode;
     }
 
     /// The settings the engine runs with, after clamping.
@@ -314,8 +337,16 @@ impl Engine {
         Ok(PresetId(self.templates.len() - 1))
     }
 
-    /// Starts a loaded preset. Its init code runs now.
+    /// Starts a loaded preset. Its init code runs now. In [`ComfortMode::Calm`] every
+    /// change is a blend of at least five seconds.
     pub fn switch_to(&mut self, id: PresetId, transition: Transition) -> Result<(), Error> {
+        let transition = match (self.config.comfort, transition) {
+            (ComfortMode::Calm, Transition::Blend(s)) if s.is_finite() => {
+                Transition::Blend(s.max(CALM_BLEND_SECONDS))
+            }
+            (ComfortMode::Calm, _) => Transition::Blend(CALM_BLEND_SECONDS),
+            (_, other) => other,
+        };
         let template = self
             .templates
             .get(id.0)
@@ -378,6 +409,7 @@ impl Engine {
             left: &self.left,
             right: &self.right,
             spectrum: self.audio.spectrum(),
+            comfort: self.config.comfort,
         };
         if let Some(active) = self.active.as_mut() {
             active.step(&input, &mut self.globals, &mut self.rng);
@@ -437,8 +469,21 @@ impl Engine {
                 *new = std::array::from_fn(|k| old[k] + (new[k] - old[k]) * t);
             }
         }
+        let mut flash_limited = false;
+        if steps > 0 {
+            flash_limited = self
+                .flash
+                .apply(&mut self.colors, w, h, self.config.comfort);
+        } else if self.flash.shown().len() == self.colors.len() {
+            // No step ran, so the image has not changed: show the frame the limiter let through.
+            self.colors.copy_from_slice(self.flash.shown());
+        }
         write_rgba(&self.colors, w, rgba, stride);
-        Ok(FrameInfo { steps })
+        Ok(FrameInfo {
+            steps,
+            motion_scale: self.active.as_ref().map_or(1.0, |a| a.motion_scale),
+            flash_limited,
+        })
     }
 }
 
@@ -610,6 +655,42 @@ mod tests {
         engine.resize(10, 5);
         let mut rgba = vec![0u8; 10 * 5 * 4];
         assert!(engine.render_into(0.0, &mut rgba, 40).is_ok());
+    }
+
+    #[test]
+    fn calm_mode_slows_fast_motion_and_turns_cuts_into_blends() {
+        let mut engine = Engine::new(Config {
+            width: 64,
+            height: 36,
+            mesh_x: 16,
+            mesh_y: 12,
+            comfort: ComfortMode::Calm,
+            ..Config::default()
+        });
+        let fast = engine.load_preset("zoom=1.3\nrot=2\n").unwrap();
+        let other = engine.load_preset("zoom=1\n").unwrap();
+        engine.switch_to(fast, Transition::Cut).unwrap();
+        let mut rgba = vec![0u8; 64 * 36 * 4];
+        let info = engine.render_into(0.0, &mut rgba, 256).unwrap();
+        assert!(info.motion_scale < 0.5, "scale {}", info.motion_scale);
+        engine.switch_to(other, Transition::Cut).unwrap();
+        assert!(matches!(engine.fading, Some((_, _, total)) if total >= CALM_BLEND_SECONDS));
+    }
+
+    #[test]
+    fn comfort_off_leaves_motion_alone() {
+        let mut engine = engine();
+        engine.set_comfort(ComfortMode::Off);
+        let fast = engine.load_preset("zoom=1.3\nrot=2\n").unwrap();
+        engine.switch_to(fast, Transition::Cut).unwrap();
+        let mut rgba = vec![0u8; 64 * 36 * 4];
+        assert_eq!(
+            engine
+                .render_into(0.0, &mut rgba, 256)
+                .unwrap()
+                .motion_scale,
+            1.0
+        );
     }
 
     #[test]

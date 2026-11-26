@@ -86,7 +86,6 @@ impl Mesh {
     }
 
     /// Moves every source point toward its own position; 1 keeps the motion, 0 removes it.
-    #[cfg(test)]
     pub(crate) fn scale_motion(&mut self, factor: f64) {
         for row in 0..=self.rows {
             for col in 0..=self.cols {
@@ -113,7 +112,6 @@ impl Mesh {
     }
 
     /// Each point's motion this step, in screen units: position minus source.
-    #[cfg(test)]
     pub(crate) fn displacements(&self) -> impl Iterator<Item = [f64; 2]> + '_ {
         (0..=self.rows).flat_map(move |row| {
             (0..=self.cols).map(move |col| {
