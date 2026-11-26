@@ -6,6 +6,24 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+### Added
+
+- MilkDrop 2 presets with warp and composite shaders, on the GPU: the `gpu` cargo
+  feature and `Engine::with_gpu`, with the blur levels, noise textures and per-frame
+  shader values. Shaders translate from HLSL to WGSL with wgslift at load time.
+- `ComfortMode::Photosensitive`: slow brightness changes, dimmed peaks and slow blends.
+- The `contact_sheet` example renders a grid of presets into a PNG.
+
+### Changed
+
+- The simulation runs at 60 steps per second, as MilkDrop presets were tuned for.
+- `ComfortMode::Off` is the default; `Standard`, `Calm` and the motion limiter are
+  gone, and `FrameInfo::motion_scale` with them.
+- Checked against MilkDrop 2 output: shapes are drawn under the waves, a shape's
+  `rad = 1` reaches half the shorter side, textured shapes map the frame center to
+  their center, `rot` turns `rot` radians per step, and `dy` moves by widths.
+- Presets that split a name or a number over two code lines now load.
+
 ## [0.1.0] - 2026-11-26
 
 ### Added
