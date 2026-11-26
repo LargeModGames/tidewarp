@@ -14,5 +14,5 @@ wave_b=1.000000
 per_frame_1=wave_y = 0.5 + 0.15*sin(time*0.2);
 per_frame_2=wave_a = 0.5 + 0.3*min(bass, 1.5);
 per_frame_3=wave_g = 0.6 + 0.3*sin(time*0.13);
-per_pixel_1=dy = 0.003*sin(x*8 + time*0.9);
+per_pixel_1=dy = 0.0017*sin(x*8 + time*0.9);
 per_pixel_2=dx = 0.002*cos(y*5 + time*0.6);

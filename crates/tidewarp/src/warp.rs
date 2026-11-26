@@ -3,8 +3,6 @@
 use crate::canvas::Canvas;
 use crate::equations::{Motion, PresetCode, Shared};
 
-/// `rot = 1` turns the image by this many radians per step.
-const ROT_SCALE: f64 = 0.1;
 /// The zoom curve of `zoomexp` never raises `zoom` to a higher power than this.
 const MAX_ZOOM_CURVE: f64 = 8.0;
 /// `warp = 1` moves points by up to about this much per step, in screen units.
@@ -175,7 +173,8 @@ fn source_point(p: [f64; 2], rad: f64, m: Motion, clock: WarpClock, aspect: [f64
         v /= m.sy;
     }
 
-    let angle = m.rot * ROT_SCALE;
+    // `rot` is in radians per step, as MilkDrop 2 turns it per frame.
+    let angle = m.rot;
     let (sin, cos) = angle.sin_cos();
     // Sampling from a point turned the other way makes the image turn by `angle`.
     (u, v) = (u * cos - v * sin, u * sin + v * cos);
@@ -191,7 +190,8 @@ fn source_point(p: [f64; 2], rad: f64, m: Motion, clock: WarpClock, aspect: [f64
     }
 
     let x = u / aspect[0] + m.cx - m.dx;
-    let y = v / aspect[1] + m.cy - m.dy;
+    // MilkDrop 2 measures `dy` in widths, like `dx`.
+    let y = v / aspect[1] + m.cy - m.dy * aspect[0] / aspect[1];
     // A source point this far off screen is noise anyway; the limit keeps the f32
     // conversion finite and precise.
     if x.is_finite() && y.is_finite() {
@@ -246,6 +246,31 @@ mod tests {
         };
         let s = source_point([0.9, 0.5], 0.5, m, CLOCK, [1.0, 1.0]);
         assert!((s[0] - (0.5 + 0.4 / 1.1)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rot_and_dy_match_milkdrop_2_on_a_wide_screen() {
+        // Displacements read from MilkDrop 2 at 640x360: rot = 0.1 at (0.1, 0.5) and dy = 0.02.
+        let clock = WarpClock {
+            time: 0.0,
+            speed: 1.0,
+            scale: 1.0,
+        };
+        let aspect = [16.0 / 9.0, 1.0];
+        let near =
+            |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 0.004 && (a[1] - b[1]).abs() < 0.004;
+        let turned = Motion {
+            rot: 0.1,
+            ..still()
+        };
+        let s = source_point([0.1, 0.5], 0.4, turned, clock, aspect);
+        assert!(near(s, [0.101, 0.431]), "{s:?}");
+        let moved = Motion {
+            dy: 0.02,
+            ..still()
+        };
+        let s = source_point([0.5, 0.5], 0.0, moved, clock, aspect);
+        assert!(near(s, [0.5, 0.465]), "{s:?}");
     }
 
     #[test]
