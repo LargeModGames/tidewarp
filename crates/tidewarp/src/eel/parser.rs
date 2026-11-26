@@ -4,7 +4,7 @@ use super::EelError;
 use super::lexer::{Token, tokenize};
 
 /// Nesting deeper than this is rejected, so hostile input cannot overflow the stack.
-const MAX_DEPTH: usize = 200;
+const MAX_DEPTH: usize = 256;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Expr {
@@ -185,16 +185,29 @@ impl Parser {
         self.assignment()
     }
 
+    // Each link of an operator chain makes the tree one level deeper, so every link
+    // counts against the depth limit until the whole chain is parsed.
+
     fn logic(&mut self) -> Result<Expr, EelError> {
         let mut left = self.comparison()?;
+        let mut links = 0;
         loop {
-            if self.eat("&&") {
-                left = Expr::And(Box::new(left), Box::new(self.comparison()?));
+            let and = if self.eat("&&") {
+                true
             } else if self.eat("||") {
-                left = Expr::Or(Box::new(left), Box::new(self.comparison()?));
+                false
             } else {
+                self.depth -= links;
                 return Ok(left);
-            }
+            };
+            self.enter()?;
+            links += 1;
+            let right = Box::new(self.comparison()?);
+            left = if and {
+                Expr::And(Box::new(left), right)
+            } else {
+                Expr::Or(Box::new(left), right)
+            };
         }
     }
 
@@ -204,13 +217,17 @@ impl Parser {
         next: fn(&mut Self) -> Result<Expr, EelError>,
     ) -> Result<Expr, EelError> {
         let mut left = next(self)?;
+        let mut links = 0;
         'outer: loop {
             for (text, op) in ops {
                 if self.eat(text) {
+                    self.enter()?;
+                    links += 1;
                     left = Expr::Binary(*op, Box::new(left), Box::new(next(self)?));
                     continue 'outer;
                 }
             }
+            self.depth -= links;
             return Ok(left);
         }
     }
@@ -288,7 +305,10 @@ impl Parser {
 
     fn postfix(&mut self) -> Result<Expr, EelError> {
         let mut expr = self.primary()?;
+        let mut links = 0;
         while self.eat("[") {
+            self.enter()?;
+            links += 1;
             let index = if self.peek_op() == Some("]") {
                 None
             } else {
@@ -297,6 +317,7 @@ impl Parser {
             self.expect("]")?;
             expr = Expr::Index(Box::new(expr), index);
         }
+        self.depth -= links;
         Ok(expr)
     }
 
@@ -482,5 +503,25 @@ mod tests {
         assert!(parse(&deep).is_err());
         let minus = "-".repeat(5000) + "1";
         assert!(parse(&minus).is_err());
+    }
+
+    #[test]
+    fn long_operator_chains_are_errors() {
+        for op in ["+", "*", "&&", "==", "|"] {
+            let chain = vec!["1"; 100_000].join(op);
+            assert!(parse(&chain).is_err(), "{op} chain should fail");
+        }
+        let index = "x".to_string() + &"[0]".repeat(100_000);
+        assert!(parse(&index).is_err());
+    }
+
+    #[test]
+    fn realistic_chains_and_nesting_still_parse() {
+        let sum = vec!["a"; 150].join("+");
+        assert!(parse(&sum).is_ok());
+        let nested_if = (0..12).fold("1".to_string(), |inner, i| {
+            format!("if(equal(c,{i}),{i}*2+b, {inner})")
+        });
+        assert!(parse(&format!("x = .5*{nested_if}")).is_ok());
     }
 }

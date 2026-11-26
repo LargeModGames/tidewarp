@@ -71,50 +71,62 @@ fn number(text: &str) -> (f64, usize) {
         let value = u64::from_str_radix(&text[2..len], 16).map_or(0.0, |v| v as f64);
         return (value, len);
     }
-    let mut len = text
+    // The token runs over all digits and dots; like a C atof, "1.2.3" reads as 1.2.
+    let run = text
         .bytes()
         .take_while(|b| b.is_ascii_digit() || *b == b'.')
         .count();
-    if matches!(bytes.get(len), Some(b'e' | b'E')) {
+    let mut end = 0;
+    let mut seen_dot = false;
+    for b in bytes[..run].iter() {
+        if *b == b'.' {
+            if seen_dot {
+                break;
+            }
+            seen_dot = true;
+        }
+        end += 1;
+    }
+    let mut len = run;
+    if end == run && matches!(bytes.get(len), Some(b'e' | b'E')) {
         let sign = usize::from(matches!(bytes.get(len + 1), Some(b'+' | b'-')));
         if bytes.get(len + 1 + sign).is_some_and(u8::is_ascii_digit) {
             len += 1 + sign;
             len += text[len..].bytes().take_while(u8::is_ascii_digit).count();
+            end = len;
         }
     }
-    // "1.2.3" style input parses up to the second dot, like a C atof.
-    let mut end = len;
-    while end > 0 && text[..end].parse::<f64>().is_err() {
-        end -= 1;
-    }
-    (text[..end].parse().unwrap_or(0.0), len)
+    let value: f64 = text[..end].parse().unwrap_or(0.0);
+    (if value.is_finite() { value } else { 0.0 }, len)
 }
 
 /// Reads `$pi`, `$e`, `$phi`, `$x1F` or `$'c'`.
 fn dollar(text: &str) -> Option<(f64, usize)> {
-    let lower = text.to_ascii_lowercase();
+    let bytes = text.as_bytes();
+    let starts = |prefix: &str| {
+        bytes
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+    };
     for (name, value) in [
         ("$pi", std::f64::consts::PI),
         ("$phi", 1.618_033_988_749_895),
         ("$e", std::f64::consts::E),
     ] {
-        let after = lower.as_bytes().get(name.len());
-        if lower.starts_with(name)
-            && !after.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
-        {
+        let after = bytes.get(name.len());
+        if starts(name) && !after.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_') {
             return Some((value, name.len()));
         }
     }
-    if let Some(hex) = lower.strip_prefix("$x") {
-        let digits = hex.bytes().take_while(u8::is_ascii_hexdigit).count();
+    if starts("$x") {
+        let digits = text[2..].bytes().take_while(u8::is_ascii_hexdigit).count();
         if digits > 0 {
             return Some((
-                u64::from_str_radix(&hex[..digits], 16).ok()? as f64,
+                u64::from_str_radix(&text[2..2 + digits], 16).ok()? as f64,
                 2 + digits,
             ));
         }
     }
-    let bytes = text.as_bytes();
     if bytes.get(1) == Some(&b'\'') && bytes.get(3) == Some(&b'\'') {
         return Some((f64::from(bytes[2]), 4));
     }
@@ -191,6 +203,20 @@ mod tests {
     #[test]
     fn number_with_two_dots_reads_like_atof() {
         assert_eq!(kinds("1.2.3"), vec![Token::Num(1.2)]);
+    }
+
+    #[test]
+    fn huge_numbers_become_zero_not_infinity() {
+        assert_eq!(kinds("1e999"), vec![Token::Num(0.0)]);
+        assert_eq!(kinds("2.5e2"), vec![Token::Num(250.0)]);
+    }
+
+    #[test]
+    fn pathological_input_tokenizes_in_linear_time() {
+        let start = std::time::Instant::now();
+        assert!(tokenize(&"$pi+".repeat(200_000)).is_ok());
+        assert!(tokenize(&format!("1{}", ".".repeat(400_000))).is_ok());
+        assert!(start.elapsed().as_secs() < 5);
     }
 
     #[test]
