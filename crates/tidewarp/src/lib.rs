@@ -36,6 +36,8 @@ mod draw;
 mod eel;
 mod engine;
 mod equations;
+#[cfg(feature = "gpu")]
+mod gpu;
 mod preset;
 pub mod presets;
 mod raster;
