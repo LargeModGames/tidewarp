@@ -6,7 +6,8 @@
 //! ffmpeg -re -i song.mp3 -f f32le -ac 2 -ar 44100 - | cargo run --release --example terminal -- --stdin
 //! ```
 //!
-//! Without `--stdin` it plays a synthetic beat. Press Ctrl+C to stop.
+//! Without `--stdin` it plays a synthetic beat. Press Ctrl+C to stop. `--size` sets the
+//! image in character cells; the status line takes one more row.
 
 use std::io::{Read, Write};
 use std::sync::mpsc;
@@ -27,7 +28,7 @@ struct Options {
 fn options() -> Options {
     let mut options = Options {
         cols: 80,
-        rows: 24,
+        rows: 23,
         comfort: ComfortMode::Standard,
         stdin: false,
     };
@@ -40,8 +41,8 @@ fn options() -> Options {
             "--size" => {
                 let size = args.next().unwrap_or_default();
                 if let Some((c, r)) = size.split_once('x') {
-                    options.cols = c.parse().unwrap_or(options.cols).max(8);
-                    options.rows = r.parse().unwrap_or(options.rows).max(4);
+                    options.cols = c.parse().unwrap_or(options.cols).clamp(8, 1000);
+                    options.rows = r.parse().unwrap_or(options.rows).clamp(4, 500);
                 }
             }
             other => eprintln!("ignoring unknown argument {other}"),
@@ -69,18 +70,26 @@ fn synth(start: usize, frames: usize) -> Vec<f32> {
 
 /// Reads interleaved stereo f32 samples from stdin on a background thread.
 fn stdin_audio() -> mpsc::Receiver<Vec<f32>> {
-    let (tx, rx) = mpsc::channel();
+    const FRAME_BYTES: usize = 8;
+    // A small bounded queue: when the player falls behind, the reader waits.
+    let (tx, rx) = mpsc::sync_channel(16);
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
-        let mut bytes = vec![0u8; 4096 * 8];
-        while let Ok(n) = stdin.read(&mut bytes) {
+        let mut bytes = vec![0u8; 4096 * FRAME_BYTES];
+        let mut filled = 0;
+        while let Ok(n) = stdin.read(&mut bytes[filled..]) {
             if n == 0 {
                 break;
             }
-            let samples = bytes[..n - n % 4]
+            filled += n;
+            // Send whole stereo frames; a partial frame waits for the next read.
+            let whole = filled - filled % FRAME_BYTES;
+            let samples = bytes[..whole]
                 .chunks_exact(4)
                 .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                 .collect();
+            bytes.copy_within(whole..filled, 0);
+            filled -= whole;
             if tx.send(samples).is_err() {
                 break;
             }
