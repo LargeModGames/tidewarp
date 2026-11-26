@@ -202,14 +202,18 @@ fn draw_shape(list: &mut DrawList, v: &[f64; 22], pixels: &mut u64) {
     if center_paint.alpha > 0.0 || rim_paint.alpha > 0.0 {
         let textured = get(S::Textured) != 0.0;
         let zoom = (get(S::TexZoom) as f32).abs().max(1e-3);
-        let (sin, cos) = (get(S::TexAng) as f32).sin_cos();
-        // Texture coordinates: the shape's offset from its center, zoomed and turned, around the screen center.
+        let rad = (get(S::Rad) as f32).max(1e-6);
+        let (sin, cos) = ((get(S::Ang) - get(S::TexAng)) as f32).sin_cos();
+        // As measured on MilkDrop 2: the shape shows the previous frame around the
+        // screen center, its rim at half the shorter side / tex_zoom whatever its
+        // radius, turned by ang - tex_ang.
         let uv = |p: [f32; 2]| {
-            let (dx, dy) = (
-                (p[0] - center[0]) / width / zoom,
-                (p[1] - center[1]) / height / zoom,
-            );
-            [0.5 + dx * cos - dy * sin, 0.5 + dx * sin + dy * cos]
+            let scale = 1.0 / (rad * zoom);
+            let (dx, dy) = ((p[0] - center[0]) * scale, (p[1] - center[1]) * scale);
+            [
+                0.5 + (dx * cos + dy * sin) / width,
+                0.5 + (dy * cos - dx * sin) / height,
+            ]
         };
         for pair in rim.windows(2) {
             let corners = [center, pair[0], pair[1]];
@@ -340,6 +344,40 @@ mod tests {
         let canvas = draw(&mut s, &previous);
         assert!(canvas.get(50, 50)[1] > 0.9);
         assert!(canvas.get(50, 50)[0] < 0.1);
+    }
+
+    #[test]
+    fn a_textured_shape_maps_the_frame_center_to_its_center_scaled_by_rad_and_zoom() {
+        // Red holds x and green holds y, so a pixel shows where it was sampled.
+        let mut previous = Canvas::new(100, 100);
+        for y in 0..100 {
+            for x in 0..100 {
+                previous.set(
+                    x,
+                    y,
+                    [(x as f32 + 0.5) / 100.0, (y as f32 + 0.5) / 100.0, 0.0],
+                );
+            }
+        }
+        let sampled = |extra: &str| {
+            let mut s = shape(&format!(
+                "shapecode_0_textured=1\nshapecode_0_sides=60\nshapecode_0_x=0.25\nshapecode_0_rad=0.5\n\
+                 shapecode_0_tex_zoom=1\nshapecode_0_r=1\nshapecode_0_g=1\nshapecode_0_b=1\nshapecode_0_a=1\n\
+                 shapecode_0_r2=1\nshapecode_0_g2=1\nshapecode_0_b2=1\n\
+                 shapecode_0_a2=1\nshapecode_0_border_a=0\n{extra}"
+            ));
+            let canvas = draw(&mut s, &previous);
+            // 10 pixels left of the center at (25, 50), which samples 10 / (rad * tex_zoom) = 20 pixels away.
+            canvas.get(15, 50)
+        };
+        let close = |a: f32, b: f32| (a - b).abs() < 0.02;
+        let plain = sampled("");
+        assert!(close(plain[0], 0.3) && close(plain[1], 0.5), "{plain:?}");
+        let turned = sampled(&format!(
+            "shapecode_0_ang={}\n",
+            std::f32::consts::FRAC_PI_2
+        ));
+        assert!(close(turned[0], 0.5) && close(turned[1], 0.7), "{turned:?}");
     }
 
     #[test]
