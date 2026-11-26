@@ -1,0 +1,232 @@
+//! Renders presets from a folder on the GPU and writes one PNG with a grid of them.
+//!
+//! Usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH]
+//!     [--seconds S] [--skip N]
+//!
+//! The presets are spread evenly over the sorted folder, so a run shows a sample of
+//! the whole collection. A legend with the name of each cell goes to stdout.
+
+use std::path::{Path, PathBuf};
+
+use tidewarp::{Config, Engine, STEP_SECONDS, Transition};
+
+const GAP: usize = 4;
+
+struct Args {
+    folder: PathBuf,
+    out: PathBuf,
+    count: usize,
+    cols: usize,
+    cell: (usize, usize),
+    seconds: f64,
+    skip: usize,
+}
+
+fn parse_args() -> Option<Args> {
+    let mut it = std::env::args().skip(1);
+    let mut args = Args {
+        folder: it.next()?.into(),
+        out: it.next()?.into(),
+        count: 24,
+        cols: 6,
+        cell: (320, 180),
+        seconds: 6.0,
+        skip: 0,
+    };
+    while let Some(flag) = it.next() {
+        let value = it.next()?;
+        match flag.as_str() {
+            "--count" => args.count = value.parse().ok()?,
+            "--cols" => args.cols = value.parse().ok()?,
+            "--seconds" => args.seconds = value.parse().ok()?,
+            "--skip" => args.skip = value.parse().ok()?,
+            "--cell" => {
+                let (w, h) = value.split_once('x')?;
+                args.cell = (w.parse().ok()?, h.parse().ok()?);
+            }
+            _ => return None,
+        }
+    }
+    (args.count > 0 && args.cols > 0 && args.cell.0 > 0 && args.cell.1 > 0).then_some(args)
+}
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect(&path, out);
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("milk"))
+        {
+            out.push(path);
+        }
+    }
+}
+
+/// Stereo samples for one step: a kick on each beat at 120 bpm, a bass line and a hi-hat.
+fn music(step: usize, rate: u32) -> Vec<f32> {
+    let frames = (f64::from(rate) * STEP_SECONDS) as usize;
+    let start = step * frames;
+    let mut noise = (step as u32).wrapping_mul(2_654_435_761) | 1;
+    (0..frames)
+        .flat_map(|i| {
+            let t = (start + i) as f32 / rate as f32;
+            let beat = (t * 2.0).fract();
+            let kick = (beat * -18.0).exp() * (t * 55.0 * std::f32::consts::TAU).sin();
+            let bass = 0.3 * (t * 110.0 * std::f32::consts::TAU).sin() * (1.0 - beat);
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            let hat = ((noise as f32 / u32::MAX as f32) - 0.5)
+                * 0.3
+                * ((beat * 4.0).fract() * -30.0).exp();
+            let s = (kick * 0.8 + bass + hat).clamp(-1.0, 1.0);
+            [s, s]
+        })
+        .collect()
+}
+
+fn main() {
+    let Some(args) = parse_args() else {
+        eprintln!(
+            "usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH] [--seconds S] [--skip N]"
+        );
+        std::process::exit(2);
+    };
+    let mut presets = Vec::new();
+    collect(&args.folder, &mut presets);
+    presets.sort();
+    let presets: Vec<PathBuf> = presets.into_iter().skip(args.skip).collect();
+    if presets.is_empty() {
+        eprintln!("no .milk files under {}", args.folder.display());
+        std::process::exit(1);
+    }
+    let count = args.count.min(presets.len());
+    let picks: Vec<&PathBuf> = (0..count)
+        .map(|k| &presets[k * presets.len() / count])
+        .collect();
+
+    let (cw, ch) = args.cell;
+    let mut engine = match Engine::with_gpu(Config {
+        width: cw as u32,
+        height: ch as u32,
+        ..Config::default()
+    }) {
+        Ok(engine) => engine,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+    println!("GPU: {}", engine.gpu_name().unwrap_or("?"));
+
+    let rows = count.div_ceil(args.cols);
+    let (sheet_w, sheet_h) = (
+        args.cols * cw + (args.cols + 1) * GAP,
+        rows * ch + (rows + 1) * GAP,
+    );
+    let mut sheet = vec![24u8; sheet_w * sheet_h * 3];
+    let mut rgba = vec![0u8; cw * ch * 4];
+    let steps = (args.seconds / STEP_SECONDS).round().max(1.0) as usize;
+    let started = std::time::Instant::now();
+    for (k, path) in picks.iter().enumerate() {
+        let name = path
+            .strip_prefix(&args.folder)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        let text = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
+        let result = engine.load_preset(&text).and_then(|id| {
+            engine.switch_to(id, Transition::Cut)?;
+            for step in 0..steps {
+                engine.push_pcm(&music(step, 44_100), 2, 44_100);
+                engine.render_into(step as f64 * STEP_SECONDS, &mut rgba, cw * 4)?;
+            }
+            engine.unload_preset(id)
+        });
+        let (row, col) = (k / args.cols, k % args.cols);
+        let (x0, y0) = (GAP + col * (cw + GAP), GAP + row * (ch + GAP));
+        match &result {
+            Ok(()) => println!("{k:3} r{} c{}  {name}", row + 1, col + 1),
+            Err(e) => {
+                println!("{k:3} r{} c{}  {name}  FAILED: {e}", row + 1, col + 1);
+                rgba.chunks_mut(4)
+                    .for_each(|p| p.copy_from_slice(&[90, 0, 0, 255]));
+            }
+        }
+        for y in 0..ch {
+            for x in 0..cw {
+                let s = (y * cw + x) * 4;
+                let d = ((y0 + y) * sheet_w + x0 + x) * 3;
+                sheet[d..d + 3].copy_from_slice(&rgba[s..s + 3]);
+            }
+        }
+    }
+    println!(
+        "{count} presets, {steps} steps each, {:.1}s",
+        started.elapsed().as_secs_f64()
+    );
+    if let Err(e) = std::fs::write(&args.out, png(sheet_w, sheet_h, &sheet)) {
+        eprintln!("cannot write {}: {e}", args.out.display());
+        std::process::exit(1);
+    }
+    println!("wrote {}", args.out.display());
+}
+
+/// An RGB PNG with uncompressed deflate blocks.
+fn png(width: usize, height: usize, rgb: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity((width * 3 + 1) * height);
+    for row in rgb.chunks(width * 3) {
+        raw.push(0);
+        raw.extend_from_slice(row);
+    }
+    let mut zlib = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (i, block) in blocks.iter().enumerate() {
+        zlib.push(u8::from(i + 1 == blocks.len()));
+        let len = block.len() as u16;
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(block);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in &raw {
+        a = (a + u32::from(byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
+
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&(width as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(height as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    for (kind, data) in [(b"IHDR", &ihdr), (b"IDAT", &zlib), (b"IEND", &Vec::new())] {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+    out
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
