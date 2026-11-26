@@ -39,6 +39,8 @@ mod equations;
 mod preset;
 pub mod presets;
 mod raster;
+#[cfg(feature = "gpu")]
+mod shader;
 mod vars;
 mod warp;
 mod waves;

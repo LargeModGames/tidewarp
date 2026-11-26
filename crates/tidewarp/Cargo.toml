@@ -24,3 +24,6 @@ pollster = { version = "1.0.3", optional = true }
 [features]
 ## Renders shader presets on the GPU through wgpu.
 gpu = ["dep:wgslift", "dep:wgpu", "dep:bytemuck", "dep:pollster"]
+
+[dev-dependencies]
+naga = { version = "30.0.2", default-features = false, features = ["wgsl-in"] }
