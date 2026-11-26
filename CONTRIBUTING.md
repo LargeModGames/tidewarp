@@ -78,4 +78,4 @@ PRs that ignore the issue, delete unrelated content, or claim checks that were n
 
 ## Questions
 
-Ask in an [issue](https://github.com/LargeModGames/tidewarp/issues) or in the [spotatui Discord](https://spotatui.com/discord). We are happy to help.
+Ask in [Discussions](https://github.com/LargeModGames/tidewarp/discussions), or open an [issue](https://github.com/LargeModGames/tidewarp/issues) for a bug. We are happy to help.
