@@ -13,6 +13,7 @@ mod canvas;
 mod eel;
 mod equations;
 mod preset;
+mod raster;
 mod vars;
 mod warp;
 
