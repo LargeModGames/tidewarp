@@ -10,6 +10,8 @@
 
 mod audio;
 mod eel;
+mod equations;
 mod preset;
+mod vars;
 
 pub use preset::ParseError;

@@ -6,6 +6,8 @@ mod eval;
 mod lexer;
 mod parser;
 
+pub(crate) use eval::{Context, Globals, Pool, Program, Rng};
+
 /// A syntax error in preset equation code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EelError {
