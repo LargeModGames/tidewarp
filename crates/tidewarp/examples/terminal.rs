@@ -85,8 +85,10 @@ fn stdin_audio() -> mpsc::Receiver<Vec<f32>> {
             // Send whole stereo frames; a partial frame waits for the next read.
             let whole = filled - filled % FRAME_BYTES;
             let samples = bytes[..whole]
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
                 .collect();
             bytes.copy_within(whole..filled, 0);
             filled -= whole;
