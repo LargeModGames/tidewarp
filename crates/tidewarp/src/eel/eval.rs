@@ -433,9 +433,9 @@ fn to_int(value: f64) -> i64 {
 
 fn binary(op: BinOp, a: f64, b: f64) -> f64 {
     match op {
-        BinOp::Add => a + b,
-        BinOp::Sub => a - b,
-        BinOp::Mul => a * b,
+        BinOp::Add => finite(a + b),
+        BinOp::Sub => finite(a - b),
+        BinOp::Mul => finite(a * b),
         BinOp::Div => {
             if b == 0.0 {
                 0.0
@@ -707,6 +707,14 @@ mod tests {
         assert_eq!(value("asin(2)"), 0.0);
         assert_eq!(value("pow(-8, 0.5)"), 0.0);
         assert_eq!(value("invsqrt(0)"), 0.0);
+    }
+
+    #[test]
+    fn overflowing_arithmetic_gives_zero() {
+        assert_eq!(value("1e300 * 1e300"), 0.0);
+        assert_eq!(value("x = 1e308; x + x"), 0.0);
+        assert_eq!(value("x = 1e308; -x - x"), 0.0);
+        assert_eq!(value("x = 1e200; x *= x"), 0.0);
     }
 
     #[test]

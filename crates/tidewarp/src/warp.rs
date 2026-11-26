@@ -6,6 +6,8 @@ use crate::equations::{Motion, PresetCode};
 
 /// `rot = 1` turns the image by this many radians per step.
 const ROT_SCALE: f64 = 0.1;
+/// The zoom curve of `zoomexp` never raises `zoom` to a higher power than this.
+const MAX_ZOOM_CURVE: f64 = 8.0;
 /// `warp = 1` moves points by up to about this much per step, in screen units.
 const WARP_AMPLITUDE: f64 = 0.004;
 
@@ -153,7 +155,12 @@ fn source_point(p: [f64; 2], rad: f64, m: Motion, clock: WarpClock, aspect: [f64
     let mut u = (p[0] - m.cx) * aspect[0];
     let mut v = (p[1] - m.cy) * aspect[1];
 
-    let curve = rad.max(0.01).powf(m.zoomexp - 1.0);
+    // The zoom grows with the radius when zoomexp > 1 and shrinks when it is < 1. The
+    // limits keep the curve from exploding at the center for small zoomexp.
+    let curve = rad
+        .max(0.05)
+        .powf((m.zoomexp - 1.0).clamp(-4.0, 4.0))
+        .min(MAX_ZOOM_CURVE);
     let zoom = m.zoom.max(1e-6).powf(curve);
     u /= zoom;
     v /= zoom;
@@ -181,8 +188,10 @@ fn source_point(p: [f64; 2], rad: f64, m: Motion, clock: WarpClock, aspect: [f64
 
     let x = u / aspect[0] + m.cx - m.dx;
     let y = v / aspect[1] + m.cy - m.dy;
+    // A source point this far off screen is noise anyway; the limit keeps the f32
+    // conversion finite and precise.
     if x.is_finite() && y.is_finite() {
-        [x, y]
+        [x.clamp(-16.0, 17.0), y.clamp(-16.0, 17.0)]
     } else {
         p
     }
@@ -271,6 +280,33 @@ mod tests {
         let p = [0.2, 0.2];
         let s = source_point(p, 0.4, m, CLOCK, [1.0, 1.0]);
         assert!(s[0].is_finite() && s[1].is_finite());
+    }
+
+    #[test]
+    fn extreme_motion_stays_bounded() {
+        for m in [
+            Motion {
+                dx: 1e300,
+                ..still()
+            },
+            Motion {
+                zoom: 1e-300,
+                ..still()
+            },
+            Motion {
+                zoom: 2.0,
+                zoomexp: -50.0,
+                ..still()
+            },
+            Motion {
+                zoom: 2.0,
+                zoomexp: 0.01,
+                ..still()
+            },
+        ] {
+            let s = source_point([0.5, 0.501], 0.001, m, CLOCK, [1.0, 1.0]);
+            assert!(s.iter().all(|v| (-16.0..=17.0).contains(v)), "{s:?}");
+        }
     }
 
     #[test]

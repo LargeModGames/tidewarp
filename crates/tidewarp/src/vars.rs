@@ -111,8 +111,13 @@ impl FrameParams {
         self.0[v as usize]
     }
 
+    /// Stores a value; NaN and infinities become the variable's default.
     pub(crate) fn set(&mut self, v: V, value: f64) {
-        self.0[v as usize] = value;
+        self.0[v as usize] = if value.is_finite() {
+            value
+        } else {
+            v.default_value()
+        };
     }
 
     /// True when the variable is set to a nonzero value.
@@ -182,6 +187,15 @@ mod tests {
         });
         assert_eq!(params.get(V::gamma), 1.0);
         assert_eq!(params.get(V::cx), 0.5);
+    }
+
+    #[test]
+    fn non_finite_values_fall_back_to_the_default() {
+        let mut params = FrameParams::default();
+        params.set(V::decay, f64::NAN);
+        params.set(V::gamma, f64::INFINITY);
+        assert_eq!(params.get(V::decay), 0.98);
+        assert_eq!(params.get(V::gamma), 1.0);
     }
 
     #[test]

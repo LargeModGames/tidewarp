@@ -47,6 +47,9 @@ impl Canvas {
 
     /// Bilinear sample at texture coordinates in `[0, 1]`, wrapping or clamping at the edges.
     pub(crate) fn sample(&self, u: f32, v: f32, wrap: bool) -> Rgb {
+        if !(u.is_finite() && v.is_finite()) {
+            return [0.0; 3];
+        }
         let fx = u * self.width as f32 - 0.5;
         let fy = v * self.height as f32 - 0.5;
         let (x0, y0) = (fx.floor(), fy.floor());
@@ -98,6 +101,14 @@ mod tests {
         // Just past the right edge: clamping repeats the last pixel, wrapping reads the first.
         assert_eq!(canvas.sample(1.1, 0.5, false), [0.0, 0.0, 0.0]);
         assert!(canvas.sample(1.125, 0.5, true)[0] > 0.99);
+    }
+
+    #[test]
+    fn non_finite_coordinates_sample_black() {
+        let mut canvas = Canvas::new(2, 2);
+        canvas.fill([1.0; 3]);
+        assert_eq!(canvas.sample(f32::NAN, 0.5, true), [0.0; 3]);
+        assert_eq!(canvas.sample(0.5, f32::INFINITY, false), [0.0; 3]);
     }
 
     #[test]
