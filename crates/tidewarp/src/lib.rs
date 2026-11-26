@@ -12,6 +12,7 @@ mod audio;
 mod canvas;
 mod custom_shape;
 mod custom_wave;
+mod decor;
 mod eel;
 mod equations;
 mod preset;

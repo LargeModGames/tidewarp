@@ -56,6 +56,11 @@ impl Mesh {
         self.source[row * (self.cols + 1) + col]
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_source(&mut self, col: usize, row: usize, source: [f64; 2]) {
+        self.source[row * (self.cols + 1) + col] = source;
+    }
+
     /// Points every grid point at itself: no motion.
     pub(crate) fn reset(&mut self) {
         for row in 0..=self.rows {
@@ -97,6 +102,21 @@ impl Mesh {
                 *s = [p[0] + (s[0] - p[0]) * factor, p[1] + (s[1] - p[1]) * factor];
             }
         }
+    }
+
+    /// The source point of any screen position, interpolated from the grid.
+    pub(crate) fn source_at(&self, x: f64, y: f64) -> [f64; 2] {
+        let gx = (x.clamp(0.0, 1.0) * self.cols as f64).min(self.cols as f64 - 1e-9);
+        let gy = (y.clamp(0.0, 1.0) * self.rows as f64).min(self.rows as f64 - 1e-9);
+        let (col, row) = (gx.floor() as usize, gy.floor() as usize);
+        let (tx, ty) = (gx - col as f64, gy - row as f64);
+        let (a, b) = (self.source(col, row), self.source(col + 1, row));
+        let (c, d) = (self.source(col, row + 1), self.source(col + 1, row + 1));
+        std::array::from_fn(|k| {
+            let top = a[k] + (b[k] - a[k]) * tx;
+            let bottom = c[k] + (d[k] - c[k]) * tx;
+            top + (bottom - top) * ty
+        })
     }
 
     /// Each point's motion this step, in screen units: position minus source.
