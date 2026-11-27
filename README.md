@@ -63,7 +63,7 @@ feature, `Engine::with_gpu` renders them with [wgpu](https://wgpu.rs) and reads 
 image back into your buffer:
 
 ```toml
-tidewarp = { version = "0.1", features = ["gpu"] }
+tidewarp = { version = "0.2", features = ["gpu"] }
 ```
 
 ```rust
@@ -77,6 +77,11 @@ engine renders on the CPU and needs no graphics stack; shader presets then fail 
 load with `Error::NeedsShaders`, or render without their shaders when
 `Config::allow_shader_presets` is set. On a GPU engine, a preset whose shader does not
 translate fails with `Error::Shader`, or renders without its shaders when that flag is set.
+
+Preset shaders run with a budget of 1024 loop passes per pixel, so a loop that never
+ends cannot hang the GPU. When the GPU device is lost or a GPU operation fails,
+`render_into` returns `Error::Gpu`; make a new engine then, or fall back to
+`Engine::new`.
 
 ## What works
 
