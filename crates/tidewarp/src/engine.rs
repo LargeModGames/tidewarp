@@ -43,8 +43,9 @@ pub struct Config {
     pub mesh_y: u32,
     /// Seed of the random numbers presets get from `rand()`.
     pub seed: u64,
-    /// Load presets with shader code and render them without their shaders.
-    /// When false, such presets fail to load with [`Error::NeedsShaders`].
+    /// Load presets whose shaders this engine cannot run, and render them without those shaders.
+    /// When false, such presets fail to load: with [`Error::NeedsShaders`] on an engine without
+    /// a GPU, and with [`Error::Shader`] on a GPU engine when a shader does not translate.
     pub allow_shader_presets: bool,
     /// How the engine treats flashing light.
     pub comfort: ComfortMode,
@@ -100,7 +101,8 @@ pub enum Error {
         /// What is wrong with it.
         message: String,
     },
-    /// The preset needs pixel shaders, which this version cannot run.
+    /// The preset needs pixel shaders, and the engine was not made with `Engine::with_gpu`
+    /// (feature `gpu`).
     NeedsShaders,
     /// The id does not belong to a loaded preset.
     UnknownPreset,
@@ -117,9 +119,10 @@ impl fmt::Display for Error {
         match self {
             Error::Parse(e) => write!(f, "cannot parse preset: {e}"),
             Error::Code { block, message } => write!(f, "error in {block}: {message}"),
-            Error::NeedsShaders => {
-                write!(f, "preset needs pixel shaders, which are not supported yet")
-            }
+            Error::NeedsShaders => write!(
+                f,
+                "preset needs pixel shaders; use Engine::with_gpu (feature gpu) or set allow_shader_presets"
+            ),
             Error::UnknownPreset => write!(f, "no preset with this id is loaded"),
             Error::BufferTooSmall => write!(f, "pixel buffer is too small for the image"),
             Error::Shader(message) => write!(f, "preset shader error: {message}"),
@@ -408,7 +411,10 @@ impl Engine {
         let settings = Settings::from_preset(&preset);
         #[cfg(feature = "gpu")]
         let shaders = match self.gpu {
-            Some(_) => Shaders::translate(&preset)?,
+            Some(_) => match Shaders::translate(&preset) {
+                Err(_) if self.config.allow_shader_presets => Shaders::default(),
+                translated => translated?,
+            },
             None => Shaders::default(),
         };
         if settings.has_shaders && !self.config.allow_shader_presets && !self.on_gpu() {
@@ -755,6 +761,40 @@ mod tests {
             ..Config::default()
         });
         assert!(lenient.load_preset(text).is_ok());
+    }
+
+    #[test]
+    fn the_needs_shaders_message_points_to_the_gpu_engine() {
+        let message = Error::NeedsShaders.to_string();
+        assert!(message.contains("Engine::with_gpu"), "{message}");
+    }
+
+    #[cfg(feature = "gpu")]
+    fn gpu_engine(config: Config) -> Option<Engine> {
+        match Engine::with_gpu(config) {
+            Ok(engine) => Some(engine),
+            Err(e) => {
+                eprintln!("skipping: no GPU adapter ({e})");
+                None
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_gpu_engine_that_allows_shader_presets_plays_untranslatable_ones_without_shaders() {
+        let Some(mut engine) = gpu_engine(Config {
+            width: 64,
+            height: 36,
+            allow_shader_presets: true,
+            ..Config::default()
+        }) else {
+            return;
+        };
+        let broken = "[preset00]\nwarp_1=`shader_body { ret = nothing_here; }\n";
+        let id = engine.load_preset(broken).unwrap();
+        engine.switch_to(id, Transition::Cut).unwrap();
+        render(&mut engine, 0.0);
     }
 
     #[test]

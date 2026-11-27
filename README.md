@@ -75,7 +75,8 @@ The shaders are translated from HLSL to WGSL at load time by
 [wgslift](https://github.com/LargeModGames/wgslift). Without the `gpu` feature the
 engine renders on the CPU and needs no graphics stack; shader presets then fail to
 load with `Error::NeedsShaders`, or render without their shaders when
-`Config::allow_shader_presets` is set.
+`Config::allow_shader_presets` is set. On a GPU engine, a preset whose shader does not
+translate fails with `Error::Shader`, or renders without its shaders when that flag is set.
 
 ## What works
 
