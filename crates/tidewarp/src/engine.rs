@@ -67,7 +67,10 @@ impl Default for Config {
 
 /// Identifies a preset loaded with [`Engine::load_preset`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PresetId(usize);
+pub struct PresetId {
+    slot: usize,
+    generation: u64,
+}
 
 /// How [`Engine::switch_to`] changes to the new preset.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -157,6 +160,13 @@ struct Template {
     settings: Settings,
     #[cfg(feature = "gpu")]
     shaders: Shaders,
+}
+
+/// A place for one loaded preset. Unloading bumps the generation, so old ids stop working.
+#[derive(Debug, Default)]
+struct Slot {
+    generation: u64,
+    template: Option<Template>,
 }
 
 /// A running preset with its own feedback image.
@@ -325,8 +335,8 @@ pub struct Engine {
     config: Config,
     audio: Audio,
     shared: Shared,
-    /// Loaded presets by id; `None` after [`Engine::unload_preset`].
-    templates: Vec<Option<Template>>,
+    /// Loaded presets by id slot; [`Engine::unload_preset`] frees a slot for the next load.
+    templates: Vec<Slot>,
     active: Option<Instance>,
     /// The preset being faded out, with the blend's elapsed and total seconds.
     fading: Option<(Instance, f64, f64)>,
@@ -347,7 +357,14 @@ impl fmt::Debug for Engine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Engine")
             .field("config", &self.config)
-            .field("presets", &self.templates.len())
+            .field(
+                "presets",
+                &self
+                    .templates
+                    .iter()
+                    .filter(|s| s.template.is_some())
+                    .count(),
+            )
             .field("steps", &self.steps)
             .finish_non_exhaustive()
     }
@@ -430,15 +447,32 @@ impl Engine {
                 .and_then(|direct| compile(&direct).ok())
                 .ok_or(first)?,
         };
-        self.templates.push(Some(Template {
+        let slot = match self.templates.iter().position(|s| s.template.is_none()) {
+            Some(free) => free,
+            None => {
+                self.templates.push(Slot::default());
+                self.templates.len() - 1
+            }
+        };
+        let entry = &mut self.templates[slot];
+        entry.template = Some(Template {
             code,
             waves,
             shapes,
             settings,
             #[cfg(feature = "gpu")]
             shaders,
-        }));
-        Ok(PresetId(self.templates.len() - 1))
+        });
+        Ok(PresetId {
+            slot,
+            generation: entry.generation,
+        })
+    }
+
+    fn slot(&mut self, id: PresetId) -> Option<&mut Slot> {
+        self.templates
+            .get_mut(id.slot)
+            .filter(|s| s.generation == id.generation && s.template.is_some())
     }
 
     fn on_gpu(&self) -> bool {
@@ -463,10 +497,8 @@ impl Engine {
             (_, other) => other,
         };
         let template = self
-            .templates
-            .get(id.0)
-            .and_then(Option::as_ref)
-            .cloned()
+            .slot(id)
+            .and_then(|s| s.template.clone())
             .ok_or(Error::UnknownPreset)?;
         let mut instance = Instance::new(id, template, &self.config);
         #[cfg(feature = "gpu")]
@@ -476,7 +508,7 @@ impl Engine {
                 self.config.width,
                 self.config.height,
                 instance.template.shaders.clone(),
-                self.config.seed ^ id.0 as u64,
+                self.config.seed ^ id.slot as u64,
             )?;
             instance.gpu = Some(run);
         }
@@ -528,13 +560,10 @@ impl Engine {
 
     /// Frees a loaded preset. A running copy keeps playing; the id stops working.
     pub fn unload_preset(&mut self, id: PresetId) -> Result<(), Error> {
-        match self.templates.get_mut(id.0) {
-            Some(slot @ Some(_)) => {
-                *slot = None;
-                Ok(())
-            }
-            _ => Err(Error::UnknownPreset),
-        }
+        let slot = self.slot(id).ok_or(Error::UnknownPreset)?;
+        slot.template = None;
+        slot.generation += 1;
+        Ok(())
     }
 
     /// The preset that is playing, or fading in, now.
@@ -831,7 +860,15 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, Error::Code { ref block, .. } if block == "wave_1_per_point"));
         assert_eq!(
-            engine.switch_to(PresetId(99), Transition::Cut).unwrap_err(),
+            engine
+                .switch_to(
+                    PresetId {
+                        slot: 99,
+                        generation: 0
+                    },
+                    Transition::Cut
+                )
+                .unwrap_err(),
             Error::UnknownPreset
         );
     }
@@ -975,6 +1012,29 @@ mod tests {
         );
         assert_eq!(engine.current_preset(), Some(id));
         render(&mut engine, 0.0);
+    }
+
+    #[test]
+    fn unloading_frees_the_slot_for_the_next_preset_and_the_old_id_stays_dead() {
+        let mut engine = engine();
+        let first = engine.load_preset(SIMPLE).unwrap();
+        engine.unload_preset(first).unwrap();
+        for _ in 0..100 {
+            let id = engine.load_preset(SIMPLE).unwrap();
+            engine.unload_preset(id).unwrap();
+        }
+        assert_eq!(engine.templates.len(), 1);
+        let reused = engine.load_preset(SIMPLE).unwrap();
+        assert_ne!(reused, first);
+        assert_eq!(
+            engine.switch_to(first, Transition::Cut).unwrap_err(),
+            Error::UnknownPreset
+        );
+        assert_eq!(
+            engine.unload_preset(first).unwrap_err(),
+            Error::UnknownPreset
+        );
+        engine.switch_to(reused, Transition::Cut).unwrap();
     }
 
     #[test]
