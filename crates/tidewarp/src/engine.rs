@@ -174,6 +174,9 @@ struct Slot {
 struct Instance {
     id: PresetId,
     template: Template,
+    /// Width and height of the image in pixels.
+    size: [usize; 2],
+    /// The feedback images on the CPU; 1x1 placeholders when the preset runs on the GPU.
     canvas: Canvas,
     previous: Canvas,
     mesh: Mesh,
@@ -214,13 +217,15 @@ impl Instance {
         composite(&self.canvas, &self.params, out);
     }
 
-    fn new(id: PresetId, template: Template, config: &Config) -> Instance {
+    fn new(id: PresetId, template: Template, config: &Config, on_gpu: bool) -> Instance {
         let (w, h) = (config.width as usize, config.height as usize);
+        let (cw, ch) = if on_gpu { (1, 1) } else { (w, h) };
         Instance {
             id,
             template,
-            canvas: Canvas::new(w, h),
-            previous: Canvas::new(w, h),
+            size: [w, h],
+            canvas: Canvas::new(cw, ch),
+            previous: Canvas::new(cw, ch),
             mesh: Mesh::new(config.mesh_x as usize, config.mesh_y as usize),
             params: FrameParams::default(),
             draw: DrawList::new(w, h),
@@ -247,7 +252,7 @@ impl Instance {
         let t = &mut self.template;
         shared.fuel = STEP_FUEL;
         self.params = t.code.run_frame(inputs, shared);
-        let (w, h) = (self.canvas.width() as f64, self.canvas.height() as f64);
+        let [w, h] = self.size.map(|s| s as f64);
         let side = w.min(h);
         let clock = WarpClock {
             time: inputs.time,
@@ -257,7 +262,7 @@ impl Instance {
         let aspect = [w / side, h / side];
         self.mesh.compute(&mut t.code, shared, clock, aspect);
 
-        self.draw.clear(self.canvas.width(), self.canvas.height());
+        self.draw.clear(self.size[0], self.size[1]);
         if self.params.on(V::darken_center) {
             self.draw.push(Prim::DarkenCenter);
         }
@@ -500,7 +505,7 @@ impl Engine {
             .slot(id)
             .and_then(|s| s.template.clone())
             .ok_or(Error::UnknownPreset)?;
-        let mut instance = Instance::new(id, template, &self.config);
+        let mut instance = Instance::new(id, template, &self.config, self.on_gpu());
         #[cfg(feature = "gpu")]
         if let Some(gpu) = self.gpu.as_ref() {
             let run = GpuRun::new(
@@ -549,12 +554,14 @@ impl Engine {
         let (w, h) = (self.config.width as usize, self.config.height as usize);
         let fading = self.fading.as_mut().map(|(i, _, _)| i);
         for instance in self.active.iter_mut().chain(fading) {
-            instance.canvas = instance.canvas.resized(w, h);
-            instance.previous = instance.previous.resized(w, h);
+            instance.size = [w, h];
             #[cfg(feature = "gpu")]
             if let (Some(run), Some(gpu)) = (instance.gpu.as_mut(), self.gpu.as_ref()) {
                 run.resize(gpu, w as u32, h as u32);
+                continue;
             }
+            instance.canvas = instance.canvas.resized(w, h);
+            instance.previous = instance.previous.resized(w, h);
         }
     }
 
@@ -846,6 +853,33 @@ mod tests {
         let id = engine.load_preset(broken).unwrap();
         engine.switch_to(id, Transition::Cut).unwrap();
         render(&mut engine, 0.0);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn gpu_presets_keep_no_cpu_image_but_draw_at_the_full_size() {
+        let Some(mut engine) = gpu_engine(Config {
+            width: 64,
+            height: 36,
+            ..Config::default()
+        }) else {
+            return;
+        };
+        let a = engine.load_preset(SIMPLE).unwrap();
+        let b = engine.load_preset("zoom=1\n").unwrap();
+        engine.switch_to(a, Transition::Cut).unwrap();
+        render(&mut engine, 0.0);
+        engine.switch_to(b, Transition::Blend(1.0)).unwrap();
+        engine.resize(80, 40);
+        let mut rgba = vec![0u8; 80 * 40 * 4];
+        engine.render_into(1.0 / 30.0, &mut rgba, 80 * 4).unwrap();
+        let fading = engine.fading.as_ref().map(|(i, _, _)| i);
+        for instance in engine.active.iter().chain(fading) {
+            for canvas in [&instance.canvas, &instance.previous] {
+                assert_eq!(canvas.pixels().len(), 1);
+            }
+            assert_eq!((instance.draw.width(), instance.draw.height()), (80, 40));
+        }
     }
 
     #[test]
