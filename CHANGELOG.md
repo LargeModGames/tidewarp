@@ -14,7 +14,12 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - `ComfortMode::Photosensitive`: slow brightness changes, dimmed peaks and slow blends.
 - The `contact_sheet` example renders a grid of presets into a PNG, with the test music
   or a WAV file (`--music`), and optionally one row of frames over time per preset
-  (`--times`).
+  (`--times`). `--stats` measures how much each preset moves and how strongly it
+  follows the bass.
+- Preset shaders run with a budget of 1024 loop passes per pixel, so a loop that never
+  ends cannot hang the GPU.
+- On the GPU, a blend starts the new preset from the old image, as on the CPU.
+- The docs on docs.rs include the `gpu` API.
 
 ### Changed
 
@@ -25,6 +30,17 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   `rad = 1` reaches half the shorter side, textured shapes map the frame center to
   their center, `rot` turns `rot` radians per step, and `dy` moves by widths.
 - Presets that split a name or a number over two code lines now load.
+- GPU errors no longer panic. `render_into` returns `Error::Gpu` when the device is
+  lost or a GPU operation fails, and `resize` keeps the size within the GPU's limit.
+- `ParseError` is `#[non_exhaustive]`, and `PresetId` is opaque.
+- `allow_shader_presets` also covers shaders that do not translate on a GPU engine:
+  such presets play without their shaders. The `NeedsShaders` message points to
+  `Engine::with_gpu`.
+- A preset whose code runs out of fuel runs one step per `render_into` call, so it
+  slows down instead of stalling the host.
+- `unload_preset` frees the preset's slot for the next load, so a host that loads
+  presets all the time no longer grows.
+- Presets on the GPU keep no CPU feedback images.
 
 ## [0.1.0] - 2026-11-26
 
