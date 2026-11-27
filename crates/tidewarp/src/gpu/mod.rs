@@ -213,6 +213,11 @@ impl Gpu {
         self.device.limits().max_texture_dimension_2d
     }
 
+    #[cfg(test)]
+    pub(crate) fn destroy_device(&self) {
+        self.device.destroy();
+    }
+
     /// The error that made the device unusable, if any.
     pub(crate) fn check(&self) -> Result<(), GpuError> {
         let _ = self.device.poll(wgpu::PollType::Poll);

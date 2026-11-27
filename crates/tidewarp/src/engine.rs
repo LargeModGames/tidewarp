@@ -113,7 +113,8 @@ pub enum Error {
     BufferTooSmall,
     /// A preset shader did not translate to WGSL.
     Shader(String),
-    /// The GPU could not be opened, or rejected a preset's shaders.
+    /// The GPU could not be opened, rejected a preset's shaders, or stopped working. After
+    /// a failure while rendering, make a new engine, or use [`Engine::new`] without a GPU.
     Gpu(String),
 }
 
@@ -411,6 +412,7 @@ impl Engine {
     pub fn with_gpu(config: Config) -> Result<Engine, Error> {
         let mut engine = Engine::new(config);
         engine.gpu = Some(Gpu::new(engine.config.seed).map_err(|e| Error::Gpu(e.0))?);
+        engine.resize(engine.config.width, engine.config.height);
         Ok(engine)
     }
 
@@ -480,6 +482,15 @@ impl Engine {
             .filter(|s| s.generation == id.generation && s.template.is_some())
     }
 
+    /// [`MAX_SIDE`], or the GPU's limit when that is lower.
+    fn max_side(&self) -> u32 {
+        #[cfg(feature = "gpu")]
+        if let Some(gpu) = self.gpu.as_ref() {
+            return MAX_SIDE.min(gpu.max_side());
+        }
+        MAX_SIDE
+    }
+
     fn on_gpu(&self) -> bool {
         #[cfg(feature = "gpu")]
         {
@@ -546,11 +557,12 @@ impl Engine {
         self.audio.push(interleaved, channels, sample_rate);
     }
 
-    /// Changes the image size, from 1 to [`MAX_SIDE`] per side. The running presets keep
-    /// their image, scaled to the new size.
+    /// Changes the image size, from 1 to [`MAX_SIDE`] per side, or to the GPU's limit when
+    /// that is lower. The running presets keep their image, scaled to the new size.
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.config.width = width.clamp(1, MAX_SIDE);
-        self.config.height = height.clamp(1, MAX_SIDE);
+        let side = self.max_side();
+        self.config.width = width.clamp(1, side);
+        self.config.height = height.clamp(1, side);
         let (w, h) = (self.config.width as usize, self.config.height as usize);
         let fading = self.fading.as_mut().map(|(i, _, _)| i);
         for instance in self.active.iter_mut().chain(fading) {
@@ -673,6 +685,10 @@ impl Engine {
             for (new, old) in self.colors.iter_mut().zip(&self.fade_colors) {
                 *new = std::array::from_fn(|k| old[k] + (new[k] - old[k]) * t);
             }
+        }
+        #[cfg(feature = "gpu")]
+        if let Some(gpu) = self.gpu.as_ref() {
+            gpu.check().map_err(|e| Error::Gpu(e.0))?;
         }
         let mut flash_limited = false;
         if steps > 0 || self.flash.shown().len() != self.colors.len() {
@@ -853,6 +869,28 @@ mod tests {
         let id = engine.load_preset(broken).unwrap();
         engine.switch_to(id, Transition::Cut).unwrap();
         render(&mut engine, 0.0);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_lost_device_fails_render_into_also_after_a_resize() {
+        let Some(mut engine) = gpu_engine(Config {
+            width: 64,
+            height: 36,
+            ..Config::default()
+        }) else {
+            return;
+        };
+        let id = engine.load_preset(SIMPLE).unwrap();
+        engine.switch_to(id, Transition::Cut).unwrap();
+        render(&mut engine, 0.0);
+        engine.gpu.as_ref().unwrap().destroy_device();
+        let mut rgba = vec![0u8; 64 * 36 * 4];
+        let result = engine.render_into(0.1, &mut rgba, 64 * 4);
+        assert!(matches!(result, Err(Error::Gpu(_))), "{result:?}");
+        engine.resize(16, 8);
+        let result = engine.render_into(0.2, &mut rgba, 16 * 4);
+        assert!(matches!(result, Err(Error::Gpu(_))), "{result:?}");
     }
 
     #[cfg(feature = "gpu")]
