@@ -49,6 +49,24 @@ impl Shaders {
             comp: one(Stage::Comp, &preset.comp_shader)?,
         })
     }
+
+    /// The disk textures the shaders sample in 2D, by sampler name, each once.
+    pub(crate) fn user_textures(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for t in [&self.warp, &self.comp]
+            .into_iter()
+            .flatten()
+            .flat_map(|s| &s.program.textures)
+        {
+            if let Source::User(name) = &t.source
+                && t.dims == 2
+                && !names.contains(name)
+            {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
 }
 
 impl From<Translated> for Shader {

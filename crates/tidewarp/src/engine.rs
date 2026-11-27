@@ -12,6 +12,7 @@ use crate::decor::{borders, motion_vectors};
 use crate::draw::{DrawList, Prim};
 use crate::equations::{CodeError, Inputs, PresetCode, STEP_FUEL, Shared};
 use crate::preset::{CUSTOM_SLOTS, Join, ParseError, Preset};
+use crate::textures;
 use crate::vars::{FrameParams, Settings, V};
 use crate::warp::{Mesh, WarpClock};
 use crate::waves::{WaveInput, draw_builtin};
@@ -162,6 +163,8 @@ struct Template {
     waves: [Option<WaveRuntime>; CUSTOM_SLOTS],
     shapes: [Option<ShapeRuntime>; CUSTOM_SLOTS],
     settings: Settings,
+    /// The texture behind each disk-texture sampler; `None` keeps the grey stand-in.
+    picks: Vec<(String, Option<String>)>,
     #[cfg(feature = "gpu")]
     shaders: Shaders,
 }
@@ -361,6 +364,8 @@ pub struct Engine {
     colors: Vec<Rgb>,
     fade_colors: Vec<Rgb>,
     flash: FlashLimiter,
+    /// What [`Engine::set_texture_names`] offered, normalized.
+    texture_names: Vec<String>,
     #[cfg(feature = "gpu")]
     gpu: Option<Gpu>,
 }
@@ -408,6 +413,7 @@ impl Engine {
             colors: Vec::new(),
             fade_colors: Vec::new(),
             flash: FlashLimiter::default(),
+            texture_names: Vec::new(),
             #[cfg(feature = "gpu")]
             gpu: None,
         }
@@ -442,14 +448,21 @@ impl Engine {
     pub fn load_preset(&mut self, text: &str) -> Result<PresetId, Error> {
         let preset = Preset::parse(text)?;
         let settings = Settings::from_preset(&preset);
+        let scanned = || textures::sampled(&[&preset.warp_shader, &preset.comp_shader]);
         #[cfg(feature = "gpu")]
-        let shaders = match self.gpu {
+        let (shaders, samplers) = match self.gpu {
             Some(_) => match Shaders::translate(&preset) {
-                Err(_) if self.config.allow_shader_presets => Shaders::default(),
-                translated => translated?,
+                Ok(shaders) => {
+                    let samplers = shaders.user_textures();
+                    (shaders, samplers)
+                }
+                Err(_) if self.config.allow_shader_presets => (Shaders::default(), scanned()),
+                Err(e) => return Err(e),
             },
-            None => Shaders::default(),
+            None => (Shaders::default(), scanned()),
         };
+        #[cfg(not(feature = "gpu"))]
+        let samplers = scanned();
         if settings.has_shaders && !self.config.allow_shader_presets && !self.on_gpu() {
             return Err(Error::NeedsShaders);
         }
@@ -467,25 +480,60 @@ impl Engine {
                 self.templates.len() - 1
             }
         };
-        let entry = &mut self.templates[slot];
-        entry.template = Some(Template {
+        let id = PresetId {
+            slot,
+            generation: self.templates[slot].generation,
+        };
+        let picks = textures::pick(&samplers, &self.texture_names, self.preset_seed(id));
+        self.templates[slot].template = Some(Template {
             code,
             waves,
             shapes,
             settings,
+            picks,
             #[cfg(feature = "gpu")]
             shaders,
         });
-        Ok(PresetId {
-            slot,
-            generation: entry.generation,
-        })
+        Ok(id)
+    }
+
+    /// Offers texture names, such as the file stems of a texture folder, compared without
+    /// case. The `sampler_randNN` samplers of presets loaded after this pick from them.
+    pub fn set_texture_names(&mut self, names: impl IntoIterator<Item = String>) {
+        self.texture_names = textures::normalize(names);
+    }
+
+    /// The lowercase names of the textures a loaded preset samples and the host has not added
+    /// yet, with its random samplers resolved; empty for an unknown id. The random choice is
+    /// made once by [`Engine::load_preset`], so [`Engine::switch_to`] binds the same textures.
+    pub fn textures_needed(&self, id: PresetId) -> Vec<String> {
+        let Some(template) = self
+            .templates
+            .get(id.slot)
+            .filter(|s| s.generation == id.generation)
+            .and_then(|s| s.template.as_ref())
+        else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = template
+            .picks
+            .iter()
+            .filter_map(|(_, name)| name.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     fn slot(&mut self, id: PresetId) -> Option<&mut Slot> {
         self.templates
             .get_mut(id.slot)
             .filter(|s| s.generation == id.generation && s.template.is_some())
+    }
+
+    /// The seed of one loaded preset's random choices.
+    fn preset_seed(&self, id: PresetId) -> u64 {
+        self.config.seed ^ id.slot as u64 ^ id.generation.rotate_left(32)
     }
 
     /// [`MAX_SIDE`], or the GPU's limit when that is lower.
@@ -530,7 +578,7 @@ impl Engine {
                 self.config.width,
                 self.config.height,
                 instance.template.shaders.clone(),
-                self.config.seed ^ id.slot as u64 ^ id.generation.rotate_left(32),
+                self.preset_seed(id),
                 &instance.template.settings,
             )?;
             instance.gpu = Some(run);

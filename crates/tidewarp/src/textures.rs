@@ -1,10 +1,29 @@
 //! Disk textures: the images a host adds by name, and the names a preset's samplers pick.
 
+use crate::eel::Rng;
 use crate::engine::{Error, MAX_SIDE};
 
 /// Bytes a decoded image may allocate.
 #[cfg(feature = "textures")]
 const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// How many random samplers there are: `rand00` to `rand15`.
+const RAND_SAMPLERS: u32 = 16;
+
+/// Sampler names that are not disk textures, after `sampler_` and the filter prefix.
+const BUILT_IN: [&str; 11] = [
+    "main",
+    "blur1",
+    "blur2",
+    "blur3",
+    "tidewarp_fft",
+    "noise_lq",
+    "noise_lq_lite",
+    "noise_mq",
+    "noise_hq",
+    "noisevol_lq",
+    "noisevol_hq",
+];
 
 /// An image for [`Engine::add_texture`](crate::Engine::add_texture): RGBA8 rows, top row first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,79 +92,121 @@ impl TextureImage {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn new_accepts_four_bytes_per_pixel() {
-        let image = TextureImage::new(2, 3, vec![7; 24]).unwrap();
-        assert_eq!((image.width, image.height, image.rgba.len()), (2, 3, 24));
-    }
-
-    #[test]
-    fn new_refuses_a_wrong_byte_count_and_sides_out_of_range() {
-        for (w, h, len) in [
-            (2, 3, 23),
-            (0, 3, 0),
-            (2, 0, 0),
-            (MAX_SIDE + 1, 1, (MAX_SIDE + 1) * 4),
-        ] {
-            let len = len as usize;
-            assert!(
-                matches!(
-                    TextureImage::new(w, h, vec![0; len]),
-                    Err(Error::Texture(_))
-                ),
-                "{w}x{h} with {len} bytes"
-            );
+/// The disk textures that the shader texts name with `sampler_`, lowercase, each once, without
+/// the filter prefix. Comments are skipped; a sampler hidden behind a `#define` still counts.
+/// A GPU engine reads them from the translated shaders instead, after the preprocessor.
+pub(crate) fn sampled(shaders: &[&str]) -> Vec<String> {
+    let mut names = Vec::new();
+    for text in shaders {
+        for word in identifiers(text) {
+            let word = word.to_ascii_lowercase();
+            let Some(rest) = word.strip_prefix("sampler_").filter(|r| *r != "state") else {
+                continue;
+            };
+            let name = match rest.get(..3) {
+                Some("fw_" | "fc_" | "pw_" | "pc_") => &rest[3..],
+                _ => rest,
+            };
+            if !name.is_empty() && !BUILT_IN.contains(&name) && !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
         }
     }
+    names
+}
 
-    #[cfg(feature = "textures")]
-    fn encoded(format: image::ImageFormat, width: u32, height: u32) -> Vec<u8> {
-        let image = image::RgbaImage::from_fn(width, height, |x, y| {
-            image::Rgba([(x * 40) as u8, (y * 40) as u8, 200, 255])
-        });
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgba8(image)
-            .to_rgb8()
-            .write_to(&mut bytes, format)
-            .unwrap();
-        bytes.into_inner()
-    }
-
-    #[cfg(feature = "textures")]
-    #[test]
-    fn decode_reads_png_jpeg_and_tga() {
-        for format in [
-            image::ImageFormat::Png,
-            image::ImageFormat::Jpeg,
-            image::ImageFormat::Tga,
-        ] {
-            let image = TextureImage::decode(&encoded(format, 5, 3)).unwrap();
-            assert_eq!((image.width, image.height), (5, 3), "{format:?}");
-            assert_eq!(image.rgba.len(), 5 * 3 * 4);
-            assert!(image.rgba.chunks(4).all(|p| p[3] == 255), "{format:?}");
-            assert!(
-                image.rgba[2].abs_diff(200) < 8,
-                "{format:?}: {:?}",
-                &image.rgba[..4]
-            );
+/// The identifiers of HLSL text outside `//` and `/* */` comments.
+fn identifiers(text: &str) -> impl Iterator<Item = &str> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at < bytes.len() {
+            let rest = &bytes[at..];
+            if rest.starts_with(b"//") {
+                at += rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
+            } else if rest.starts_with(b"/*") {
+                at += rest
+                    .windows(2)
+                    .skip(2)
+                    .position(|w| w == b"*/")
+                    .map_or(rest.len(), |p| p + 4);
+            } else if rest[0].is_ascii_alphabetic() || rest[0] == b'_' {
+                let len = rest
+                    .iter()
+                    .position(|&b| !(b.is_ascii_alphanumeric() || b == b'_'))
+                    .unwrap_or(rest.len());
+                at += len;
+                return Some(&text[at - len..at]);
+            } else if rest[0].is_ascii_digit() {
+                at += rest
+                    .iter()
+                    .position(|&b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'.'))
+                    .unwrap_or(rest.len());
+            } else {
+                at += 1;
+            }
         }
-    }
+        None
+    })
+}
 
-    #[cfg(feature = "textures")]
-    #[test]
-    fn decode_refuses_an_image_wider_than_max_side_and_bytes_that_are_no_image() {
-        let wide = encoded(image::ImageFormat::Png, MAX_SIDE + 1, 1);
-        assert!(matches!(
-            TextureImage::decode(&wide),
-            Err(Error::Texture(_))
-        ));
-        assert!(matches!(
-            TextureImage::decode(b"not an image"),
-            Err(Error::Texture(_))
-        ));
+/// The name prefix a `rand00` to `rand15` sampler picks from, `""` for any name.
+fn rand_prefix(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("rand")?;
+    let number: u32 = rest
+        .get(..2)
+        .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))?
+        .parse()
+        .ok()?;
+    if number >= RAND_SAMPLERS {
+        return None;
+    }
+    match &rest[2..] {
+        "" => Some(""),
+        suffix => suffix.strip_prefix('_'),
     }
 }
+
+/// The texture behind each sampler name: itself, or for a `randNN` sampler a random one of
+/// `offered` that starts with its prefix, different from the other random picks while
+/// enough names are left. `None` keeps the grey stand-in.
+pub(crate) fn pick(
+    samplers: &[String],
+    offered: &[String],
+    seed: u64,
+) -> Vec<(String, Option<String>)> {
+    let mut rng = Rng::new(seed);
+    let mut order: Vec<&String> = samplers.iter().collect();
+    order.sort();
+    let mut chosen: Vec<&String> = Vec::new();
+    let mut picks: Vec<(String, Option<String>)> = Vec::new();
+    for sampler in order {
+        let Some(prefix) = rand_prefix(sampler) else {
+            picks.push((sampler.clone(), Some(sampler.clone())));
+            continue;
+        };
+        let candidates: Vec<&String> = offered.iter().filter(|n| n.starts_with(prefix)).collect();
+        let fresh: Vec<&String> = candidates
+            .iter()
+            .copied()
+            .filter(|n| !chosen.contains(n))
+            .collect();
+        let pool = if fresh.is_empty() { candidates } else { fresh };
+        let choice =
+            (!pool.is_empty()).then(|| pool[(rng.next_u64() % pool.len() as u64) as usize]);
+        chosen.extend(choice);
+        picks.push((sampler.clone(), choice.cloned()));
+    }
+    picks
+}
+
+/// Lowercase, sorted names without repeats.
+pub(crate) fn normalize(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = names.into_iter().map(|n| n.to_ascii_lowercase()).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[cfg(test)]
+mod tests;
