@@ -30,6 +30,9 @@ const ENTRY_POINT: &str = "shader_body";
 /// The HLSL name of the function that `shader_body { ... }` becomes.
 const BODY: &str = "_tidewarp_body";
 
+/// Loop passes per invocation, summed over all loops: the largest corpus loop makes 16, ps_3_0 capped one at 255.
+const LOOP_LIMIT: u32 = 1024;
+
 /// The two shaders of a preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
@@ -124,6 +127,7 @@ pub(crate) fn translate(stage: Stage, text: &str) -> Result<Translated, ShaderEr
         dialect: wgslift::Dialect::d3d9_legacy(),
         prelude: Some(PRELUDE.to_string()),
         predeclare: predeclared().to_vec(),
+        loop_limit: Some(LOOP_LIMIT),
         ..Default::default()
     };
     let output = wgslift::translate("shader", &source, options).map_err(|failed| {

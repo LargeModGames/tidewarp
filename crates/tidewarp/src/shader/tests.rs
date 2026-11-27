@@ -79,6 +79,19 @@ fn an_early_return_in_the_body_still_writes_ret() {
 }
 
 #[test]
+fn a_loop_that_never_ends_stops_when_the_loop_budget_is_spent() {
+    let translated = translate(
+        Stage::Warp,
+        "shader_body { float i = 0; while (i < 1) { i = i * 1; } for (;;) { ret += 0.1; } }",
+    )
+    .unwrap();
+    validate(&translated.wgsl);
+    let wgsl = &translated.wgsl;
+    assert!(wgsl.contains(&format!("= {LOOP_LIMIT}u;")), "{wgsl}");
+    assert_eq!(wgsl.matches("== 0u { break; }").count(), 2, "{wgsl}");
+}
+
+#[test]
 fn a_shader_without_shader_body_is_an_error() {
     assert!(translate(Stage::Warp, "float4 main() : COLOR { return 0; }").is_err());
     assert!(translate(Stage::Warp, "shader_body ret = 0;").is_err());

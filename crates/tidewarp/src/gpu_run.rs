@@ -300,4 +300,19 @@ mod tests {
         let mut bigger = vec![0u8; 80 * 40 * 4];
         engine.render_into(1.0, &mut bigger, 80 * 4).unwrap();
     }
+
+    #[test]
+    fn a_shader_loop_that_never_ends_still_renders_a_frame() {
+        let Some(mut engine) = gpu_engine() else {
+            return;
+        };
+        let endless = "[preset00]\n\
+            warp_1=`shader_body { float i = 0; while (i < 1) { i = i * 1; } ret = 0.5; }\n\
+            comp_1=`shader_body { for (;;) { ret += 0.001; } }\n";
+        let id = engine.load_preset(endless).unwrap();
+        engine.switch_to(id, Transition::Cut).unwrap();
+        let mut rgba = vec![0u8; 64 * 36 * 4];
+        engine.render_into(0.0, &mut rgba, 64 * 4).unwrap();
+        assert!(rgba.chunks(4).all(|p| p[0] > 200), "{:?}", &rgba[..4]);
+    }
 }
