@@ -242,7 +242,7 @@ fn main() {
             }
         }
     };
-    let mut csv = String::from("preset,time,bass,luma,motion\n");
+    let mut csv = String::from("preset,time,bass,mid,luma,motion\n");
     let started = std::time::Instant::now();
     for (k, path) in picks.iter().enumerate() {
         let name = path
@@ -281,9 +281,9 @@ fn main() {
                 println!("{k:3} r{} c{}  {name}", row + 1, col + 1);
                 if args.stats.is_some() {
                     println!("      {}", stats.summary());
-                    for [time, bass, luma, motion] in &stats.rows {
+                    for [time, bass, mid, luma, motion] in &stats.rows {
                         csv.push_str(&format!(
-                            "\"{}\",{time:.4},{bass:.5},{luma:.2},{motion:.3}\n",
+                            "\"{}\",{time:.4},{bass:.5},{mid:.5},{luma:.2},{motion:.3}\n",
                             name.replace('"', "\"\"")
                         ));
                     }
@@ -320,21 +320,29 @@ fn main() {
 #[derive(Default)]
 struct Stats {
     low: f32,
+    mid_low: f32,
+    mid_high: f32,
     previous: Vec<u8>,
-    /// Time in seconds, bass RMS, mean luma (0-255), mean color change per step (0-255).
-    rows: Vec<[f64; 4]>,
+    /// Time in seconds, bass RMS, mid RMS (300 Hz to 3 kHz), mean luma (0-255), mean color
+    /// change per step (0-255).
+    rows: Vec<[f64; 5]>,
 }
 
 impl Stats {
     fn add(&mut self, time: f64, samples: &[f32], channels: u8, rate: u32, rgba: &[u8]) {
-        let a = 1.0 - (-std::f32::consts::TAU * 150.0 / rate as f32).exp();
+        let pole = |hz: f32| 1.0 - (-std::f32::consts::TAU * hz / rate as f32).exp();
+        let (a, a_low, a_high) = (pole(150.0), pole(300.0), pole(3000.0));
         let frames = samples.chunks(usize::from(channels));
         let count = frames.len().max(1) as f32;
-        let mut energy = 0.0;
+        let (mut energy, mut energy_mid) = (0.0, 0.0);
         for frame in frames {
             let x = frame.iter().sum::<f32>() / f32::from(channels);
             self.low += a * (x - self.low);
             energy += self.low * self.low;
+            self.mid_low += a_low * (x - self.mid_low);
+            self.mid_high += a_high * (x - self.mid_high);
+            let band = self.mid_high - self.mid_low;
+            energy_mid += band * band;
         }
         let pixels = rgba.as_chunks::<4>().0;
         let n = pixels.len().max(1) as f64;
@@ -355,21 +363,28 @@ impl Stats {
         };
         self.previous.clear();
         self.previous.extend_from_slice(rgba);
-        self.rows
-            .push([time, f64::from((energy / count).sqrt()), luma, motion]);
+        self.rows.push([
+            time,
+            f64::from((energy / count).sqrt()),
+            f64::from((energy_mid / count).sqrt()),
+            luma,
+            motion,
+        ]);
     }
 
     /// The summary after the first second: mean motion, mean and spread of the
-    /// brightness, and the best correlation of brightness and of motion with the bass
+    /// brightness, and the best correlation of brightness and of motion with the bass,
+    /// and of motion with the mid band,
     /// for a delay of 0 to 10 steps.
     fn summary(&self) -> String {
         let rows = &self.rows[self.rows.len().min(60)..];
         let column = |i: usize| rows.iter().map(|r| r[i]).collect::<Vec<f64>>();
-        let (bass, luma, motion) = (column(1), column(2), column(3));
+        let (bass, mid, luma, motion) = (column(1), column(2), column(3), column(4));
+        let (r_mid, lag_mid) = best_lag(&mid, &motion);
         let (r_luma, lag_luma) = best_lag(&bass, &luma);
         let (r_motion, lag_motion) = best_lag(&bass, &motion);
         format!(
-            "motion {:.2} (sd {:.2})  luma {:.1} (sd {:.1})  r(bass,luma) {r_luma:+.2} at {lag_luma}  r(bass,motion) {r_motion:+.2} at {lag_motion}",
+            "motion {:.2} (sd {:.2})  luma {:.1} (sd {:.1})  r(bass,luma) {r_luma:+.2} at {lag_luma}  r(bass,motion) {r_motion:+.2} at {lag_motion}  r(mid,motion) {r_mid:+.2} at {lag_mid}",
             mean(&motion),
             sd(&motion),
             mean(&luma),
