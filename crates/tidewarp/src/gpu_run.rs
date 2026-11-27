@@ -1,8 +1,8 @@
 //! A running preset on the GPU: its translated shaders, its per-frame shader values
 //! and its [`Surface`].
 
-use wgslift::reflection::UniformBuffer;
 use wgslift::SamplerDim;
+use wgslift::reflection::UniformBuffer;
 
 use crate::audio::Levels;
 use crate::canvas::Rgb;
