@@ -116,6 +116,8 @@ pub enum Error {
     /// The GPU could not be opened, rejected a preset's shaders, or stopped working. After
     /// a failure while rendering, make a new engine, or use [`Engine::new`] without a GPU.
     Gpu(String),
+    /// A texture image has the wrong size, does not decode, or is too large for the GPU.
+    Texture(String),
 }
 
 impl fmt::Display for Error {
@@ -131,6 +133,7 @@ impl fmt::Display for Error {
             Error::BufferTooSmall => write!(f, "pixel buffer is too small for the image"),
             Error::Shader(message) => write!(f, "preset shader error: {message}"),
             Error::Gpu(message) => write!(f, "GPU error: {message}"),
+            Error::Texture(message) => write!(f, "texture error: {message}"),
         }
     }
 }

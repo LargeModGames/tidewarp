@@ -15,7 +15,7 @@ categories = ["multimedia::audio", "graphics", "rendering"]
 workspace = true
 
 [package.metadata.docs.rs]
-features = ["gpu"]
+features = ["gpu", "textures"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
@@ -24,10 +24,13 @@ wgslift = { version = "0.1.0", optional = true }
 wgpu = { version = "30.0.2", optional = true }
 bytemuck = { version = "1.14", features = ["derive"], optional = true }
 pollster = { version = "1.0.3", optional = true }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tga"], optional = true }
 
 [features]
 ## Renders shader presets on the GPU through wgpu.
 gpu = ["dep:wgslift", "dep:wgpu", "dep:bytemuck", "dep:pollster"]
+## Decodes JPEG, PNG and TGA disk textures with `TextureImage::decode`.
+textures = ["dep:image"]
 
 [dev-dependencies]
 naga = { version = "30.0.2", default-features = false, features = ["wgsl-in"] }
