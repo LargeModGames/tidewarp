@@ -6,6 +6,23 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+### Added
+
+- Disk textures:
+  - `Engine::set_texture_names`, `Engine::textures_needed`, `Engine::add_texture` and
+    `Engine::remove_texture`, with `TextureImage` and `Error::Texture`.
+  - Shaders on the GPU sample the added images by name (`sampler_clouds`, also with
+    the `fw_`, `fc_`, `pw_` and `pc_` prefixes) and through `sampler_rand00` to
+    `sampler_rand15`. A random sampler can be limited to names with a prefix
+    (`sampler_rand00_smalltiled`); the random choice is made once per `load_preset`.
+  - `texsize_<name>` reports the image size. A texture the host does not add stays
+    mid-grey.
+- The `textures` cargo feature: `TextureImage::decode` reads JPEG, PNG and TGA files
+  with the `image` crate and refuses images larger than `MAX_SIDE` on a side before it
+  decodes them.
+- `contact_sheet --textures DIR` (features `gpu,textures`) loads the textures each
+  preset needs from a folder; give it once per folder.
+
 ## [0.2.0] - 2026-11-27
 
 ### Added
