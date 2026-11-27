@@ -104,23 +104,25 @@ impl Surface {
         check_size(gpu, width, height)?;
         let targets = gpu.scoped(|| {
             let targets = Targets::new(gpu, width, height);
-            let identity: [f32; 8] = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0];
-            let uniform = uniform_buffer(&gpu.device, BLUR_UNIFORM_BYTES);
-            gpu.queue
-                .write_buffer(&uniform, 0, bytemuck::cast_slice(&identity));
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            for (old, new) in self.targets.canvases.iter().zip(&targets.canvases) {
-                let group = blur_group(gpu, &uniform, old);
-                let mut pass = render_pass(&mut encoder, new, true);
-                pass.set_pipeline(&gpu.blur_pipeline);
-                pass.set_bind_group(0, &group, &[]);
-                pass.draw(0..3, 0..1);
-            }
-            gpu.queue.submit([encoder.finish()]);
+            let [a, b] = &self.targets.canvases;
+            let [c, d] = &targets.canvases;
+            copy(gpu, &[(a, c), (b, d)]);
             targets
         })?;
-        self.targets = targets;
-        gpu.scoped(|| self.bind(gpu))
+        let old = std::mem::replace(&mut self.targets, targets);
+        if let Err(e) = gpu.scoped(|| self.bind(gpu)) {
+            self.targets = old;
+            let _ = gpu.scoped(|| self.bind(gpu));
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Starts from the current image of `old`, so a blend into this surface has no black gap.
+    pub(crate) fn start_from(&mut self, gpu: &Gpu, old: &Surface) -> Result<(), GpuError> {
+        let from = &old.targets.canvases[old.current];
+        let [a, b] = &self.targets.canvases;
+        gpu.scoped(|| copy(gpu, &[(from, a), (from, b)]))
     }
 
     /// One simulation step: the warp pass from the previous canvas into the next one, then the draw list
@@ -572,6 +574,23 @@ fn check_size(gpu: &Gpu, width: u32, height: u32) -> Result<(), GpuError> {
         )));
     }
     Ok(())
+}
+
+/// Draws each source canvas stretched over its target canvas.
+fn copy(gpu: &Gpu, pairs: &[(&wgpu::TextureView, &wgpu::TextureView)]) {
+    let identity: [f32; 8] = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0];
+    let uniform = uniform_buffer(&gpu.device, BLUR_UNIFORM_BYTES);
+    gpu.queue
+        .write_buffer(&uniform, 0, bytemuck::cast_slice(&identity));
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    for (from, to) in pairs {
+        let group = blur_group(gpu, &uniform, from);
+        let mut pass = render_pass(&mut encoder, to, true);
+        pass.set_pipeline(&gpu.blur_pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    gpu.queue.submit([encoder.finish()]);
 }
 
 fn grid_position(cells: (usize, usize), col: usize, row: usize) -> [f64; 2] {

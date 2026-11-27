@@ -153,6 +153,13 @@ impl GpuRun {
         }
     }
 
+    /// Starts from the current image of `old`; a failure marks the device unusable.
+    pub(crate) fn start_from(&mut self, gpu: &Gpu, old: &GpuRun) {
+        if let Err(e) = self.surface.start_from(gpu, &old.surface) {
+            gpu.record(e);
+        }
+    }
+
     /// One simulation step: the shader values, then warp, draw list and blur.
     pub(crate) fn step(&mut self, gpu: &Gpu, mesh: &Mesh, draw: &DrawList, input: &GpuStep<'_>) {
         self.fill_values(input);

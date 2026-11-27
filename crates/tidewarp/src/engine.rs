@@ -544,6 +544,12 @@ impl Engine {
                 if let Some(active) = self.active.as_mut() {
                     // The new preset starts from the old image, so the fade has no black gap.
                     active.canvas = old.canvas.clone();
+                    #[cfg(feature = "gpu")]
+                    if let (Some(run), Some(old_run), Some(gpu)) =
+                        (active.gpu.as_mut(), old.gpu.as_ref(), self.gpu.as_ref())
+                    {
+                        run.start_from(gpu, old_run);
+                    }
                 }
                 Some((old, 0.0, seconds))
             }
@@ -891,6 +897,44 @@ mod tests {
         engine.resize(16, 8);
         let result = engine.render_into(0.2, &mut rgba, 16 * 4);
         assert!(matches!(result, Err(Error::Gpu(_))), "{result:?}");
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_blend_on_the_gpu_starts_the_new_preset_from_the_old_image() {
+        let Some(mut engine) = gpu_engine(Config {
+            width: 32,
+            height: 16,
+            ..Config::default()
+        }) else {
+            return;
+        };
+        let keep = "comp_1=`shader_body { ret = tex2D(sampler_main, uv).xyz; }\n";
+        let white = engine
+            .load_preset(&format!(
+                "[preset00]\nwarp_1=`shader_body {{ ret = 1; }}\n{keep}"
+            ))
+            .unwrap();
+        let next = engine
+            .load_preset(&format!(
+                "[preset00]\nwarp_1=`shader_body {{ ret = tex2D(sampler_main, uv).xyz; }}\n{keep}"
+            ))
+            .unwrap();
+        engine.switch_to(white, Transition::Cut).unwrap();
+        render(&mut engine, 0.0);
+        render(&mut engine, 0.1);
+        engine.switch_to(next, Transition::Blend(1.0)).unwrap();
+        let backend = Backend {
+            gpu: engine.gpu.as_ref(),
+            _life: std::marker::PhantomData,
+        };
+        let mut colors = Vec::new();
+        engine
+            .active
+            .as_mut()
+            .unwrap()
+            .display(&backend, &mut colors);
+        assert!(colors.iter().all(|c| c[0] > 0.9), "{:?}", &colors[..1]);
     }
 
     #[cfg(feature = "gpu")]
