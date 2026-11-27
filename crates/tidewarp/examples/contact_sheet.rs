@@ -2,7 +2,7 @@
 //!
 //! Usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH]
 //!     [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE]
-//!     [--comfort off|photosensitive] [--music FILE] [--times T1,T2,...]
+//!     [--comfort off|photosensitive] [--music FILE] [--times T1,T2,...] [--stats FILE]
 //!
 //! The presets are spread evenly over the sorted folder, so a run shows a sample of
 //! the whole collection. A legend with the name of each cell goes to stdout.
@@ -142,7 +142,7 @@ fn music(step: usize, rate: u32) -> Vec<f32> {
 fn main() {
     let Some(args) = parse_args() else {
         eprintln!(
-            "usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH] [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE] [--comfort off|photosensitive] [--music FILE] [--times T1,T2,...]"
+            "usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH] [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE] [--comfort off|photosensitive] [--music FILE] [--times T1,T2,...] [--stats FILE]"
         );
         std::process::exit(2);
     };
