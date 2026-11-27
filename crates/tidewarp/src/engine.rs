@@ -231,7 +231,8 @@ impl Instance {
         }
     }
 
-    fn step(&mut self, input: &StepInput<'_>, shared: &mut Shared) {
+    /// Runs one step and reports whether the preset code ran out of fuel.
+    fn step(&mut self, input: &StepInput<'_>, shared: &mut Shared) -> bool {
         let inputs = &input.inputs;
         let t = &mut self.template;
         shared.fuel = STEP_FUEL;
@@ -276,6 +277,7 @@ impl Instance {
         draw_builtin(&mut self.draw, &self.params, &t.settings, &wave_input);
         motion_vectors(&mut self.draw, &self.params, &self.mesh);
         borders(&mut self.draw, &self.params);
+        let out_of_fuel = shared.fuel == 0;
 
         #[cfg(feature = "gpu")]
         if let (Some(run), Some(gpu)) = (self.gpu.as_mut(), input.gpu) {
@@ -285,7 +287,7 @@ impl Instance {
                 q: &q,
             };
             run.step(gpu, &self.mesh, &self.draw, &step);
-            return;
+            return out_of_fuel;
         }
         std::mem::swap(&mut self.canvas, &mut self.previous);
         let decay = self.params.get(V::decay).clamp(0.0, 1.0) as f32;
@@ -296,6 +298,7 @@ impl Instance {
             self.params.on(V::wrap),
         );
         self.draw.execute(&mut self.canvas, &self.previous);
+        out_of_fuel
     }
 }
 
@@ -553,7 +556,8 @@ impl Engine {
         }
     }
 
-    fn step(&mut self) {
+    /// Runs one step and reports whether a running preset ran out of fuel.
+    fn step(&mut self) -> bool {
         self.audio.analyze(STEP_SECONDS);
         self.audio.waveform(0, &mut self.left);
         self.audio.waveform(1, &mut self.right);
@@ -565,11 +569,12 @@ impl Engine {
             #[cfg(feature = "gpu")]
             gpu: self.gpu.as_ref(),
         };
+        let mut out_of_fuel = false;
         if let Some(active) = self.active.as_mut() {
-            active.step(&input, &mut self.shared);
+            out_of_fuel |= active.step(&input, &mut self.shared);
         }
         if let Some((old, elapsed, total)) = self.fading.as_mut() {
-            old.step(&input, &mut self.shared);
+            out_of_fuel |= old.step(&input, &mut self.shared);
             *elapsed += STEP_SECONDS;
             if *elapsed >= *total {
                 self.fading = None;
@@ -577,6 +582,7 @@ impl Engine {
         }
         self.steps += 1;
         self.sim_time += STEP_SECONDS;
+        out_of_fuel
     }
 
     /// Advances the simulation to `time_seconds` and writes the image as RGBA rows into `rgba`.
@@ -606,8 +612,11 @@ impl Engine {
         let mut steps = 0;
         while self.backlog >= STEP_SECONDS - 1e-9 {
             self.backlog -= STEP_SECONDS;
-            self.step();
             steps += 1;
+            if self.step() {
+                // A preset that spends all its fuel slows down instead of stalling the host.
+                self.backlog = 0.0;
+            }
         }
 
         let backend = Backend {
@@ -722,6 +731,19 @@ mod tests {
             engine.render_into(100.0, &mut rgba, 256).unwrap().steps,
             MAX_STEPS_PER_RENDER
         );
+    }
+
+    #[test]
+    fn a_preset_that_runs_out_of_fuel_runs_one_step_per_call() {
+        let mut engine = engine();
+        let id = engine
+            .load_preset("per_frame_1=loop(1048576, loop(1048576, x = x + 1));\n")
+            .unwrap();
+        engine.switch_to(id, Transition::Cut).unwrap();
+        let mut rgba = vec![0u8; 64 * 36 * 4];
+        engine.render_into(0.0, &mut rgba, 256).unwrap();
+        assert_eq!(engine.render_into(100.0, &mut rgba, 256).unwrap().steps, 1);
+        assert_eq!(engine.render_into(200.0, &mut rgba, 256).unwrap().steps, 1);
     }
 
     #[test]
