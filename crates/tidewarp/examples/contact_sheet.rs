@@ -142,7 +142,7 @@ fn music(step: usize, rate: u32) -> Vec<f32> {
 fn main() {
     let Some(args) = parse_args() else {
         eprintln!(
-            "usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH] [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE] [--comfort off|photosensitive]"
+            "usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH] [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE] [--comfort off|photosensitive] [--music FILE] [--times T1,T2,...]"
         );
         std::process::exit(2);
     };
