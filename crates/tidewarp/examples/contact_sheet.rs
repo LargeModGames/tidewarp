@@ -3,6 +3,7 @@
 //! Usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH]
 //!     [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE]
 //!     [--comfort off|photosensitive] [--music FILE] [--times T1,T2,...] [--stats FILE]
+//!     [--textures DIR]
 //!
 //! The presets are spread evenly over the sorted folder, so a run shows a sample of
 //! the whole collection. A legend with the name of each cell goes to stdout.
@@ -13,11 +14,16 @@
 //! each preset one row with a frame at each of the times in seconds (cells are then
 //! written as `NN_JJ.png`). `--stats` prints, for each preset, how much the image
 //! moves and how strongly its brightness and motion follow the bass, and writes
-//! the levels of every step to a CSV file.
+//! the levels of every step to a CSV file. `--textures` (feature `textures`) loads the
+//! disk textures the presets sample from the JPEG, PNG and TGA files under a folder,
+//! by file name, and lists the ones it does not find; give it once per folder.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use tidewarp::{ComfortMode, Config, Engine, STEP_SECONDS, Transition};
+use tidewarp::{ComfortMode, Config, Engine, PresetId, STEP_SECONDS, Transition};
+
+const TEXTURE_EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "jfif", "png", "tga"];
 
 const GAP: usize = 4;
 
@@ -36,6 +42,7 @@ struct Args {
     music: Option<PathBuf>,
     times: Vec<f64>,
     stats: Option<PathBuf>,
+    textures: Vec<PathBuf>,
 }
 
 fn parse_args() -> Option<Args> {
@@ -57,6 +64,7 @@ fn parse_args() -> Option<Args> {
         music: None,
         times: Vec::new(),
         stats: None,
+        textures: Vec::new(),
     };
     while let Some(flag) = it.next() {
         let value = it.next()?;
@@ -70,6 +78,7 @@ fn parse_args() -> Option<Args> {
             "--wav" => args.wav = Some(value.into()),
             "--music" => args.music = Some(value.into()),
             "--stats" => args.stats = Some(value.into()),
+            "--textures" => args.textures.push(value.into()),
             "--times" => {
                 args.times = value
                     .split(',')
@@ -93,21 +102,75 @@ fn parse_args() -> Option<Args> {
     (args.count > 0 && args.cols > 0 && args.cell.0 > 0 && args.cell.1 > 0).then_some(args)
 }
 
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect(dir: &Path, extensions: &[&str], out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect(&path, out);
+            collect(&path, extensions, out);
         } else if path
             .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("milk"))
+            .is_some_and(|e| extensions.iter().any(|x| e.eq_ignore_ascii_case(x)))
         {
             out.push(path);
         }
     }
+}
+
+/// The texture files under `dirs` by lowercase file stem; on a clash the first folder wins,
+/// then the first path in sorted order.
+fn texture_files(dirs: &[PathBuf]) -> BTreeMap<String, PathBuf> {
+    let mut files = BTreeMap::new();
+    for dir in dirs {
+        let mut paths = Vec::new();
+        collect(dir, &TEXTURE_EXTENSIONS, &mut paths);
+        paths.sort();
+        for path in paths {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                files.entry(stem.to_ascii_lowercase()).or_insert(path);
+            }
+        }
+    }
+    files
+}
+
+/// Decodes and adds the textures preset `id` needs; returns the added names and the missing ones.
+#[cfg(feature = "textures")]
+fn add_textures(
+    engine: &mut Engine,
+    id: PresetId,
+    files: &BTreeMap<String, PathBuf>,
+) -> (Vec<String>, Vec<String>) {
+    let (mut added, mut missing) = (Vec::new(), Vec::new());
+    for name in engine.textures_needed(id) {
+        let Some(path) = files.get(&name) else {
+            missing.push(name);
+            continue;
+        };
+        let result = std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| tidewarp::TextureImage::decode(&bytes).map_err(|e| e.to_string()))
+            .and_then(|image| engine.add_texture(&name, image).map_err(|e| e.to_string()));
+        match result {
+            Ok(()) => added.push(name),
+            Err(e) => {
+                eprintln!("cannot use {}: {e}", path.display());
+                missing.push(name);
+            }
+        }
+    }
+    (added, missing)
+}
+
+#[cfg(not(feature = "textures"))]
+fn add_textures(
+    _: &mut Engine,
+    _: PresetId,
+    _: &BTreeMap<String, PathBuf>,
+) -> (Vec<String>, Vec<String>) {
+    (Vec::new(), Vec::new())
 }
 
 /// Stereo samples for one step: a kick on each beat at 120 bpm over a steady bass line
@@ -142,12 +205,17 @@ fn music(step: usize, rate: u32) -> Vec<f32> {
 fn main() {
     let Some(args) = parse_args() else {
         eprintln!(
-            "usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH] [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE] [--comfort off|photosensitive] [--music FILE] [--times T1,T2,...] [--stats FILE]"
+            "usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH] [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE] [--comfort off|photosensitive] [--music FILE] [--times T1,T2,...] [--stats FILE] [--textures DIR]"
         );
         std::process::exit(2);
     };
+    if !args.textures.is_empty() && !cfg!(feature = "textures") {
+        eprintln!("--textures needs the textures feature: --features gpu,textures");
+        std::process::exit(2);
+    }
+    let texture_files = texture_files(&args.textures);
     let mut presets = Vec::new();
-    collect(&args.folder, &mut presets);
+    collect(&args.folder, &["milk"], &mut presets);
     presets.sort();
     let presets: Vec<PathBuf> = presets.into_iter().skip(args.skip).collect();
     if presets.is_empty() {
@@ -213,6 +281,10 @@ fn main() {
         }
     };
     println!("GPU: {}", engine.gpu_name().unwrap_or("?"));
+    if !args.textures.is_empty() {
+        println!("{} texture files", texture_files.len());
+        engine.set_texture_names(texture_files.keys().cloned());
+    }
 
     let per_preset = snapshots.len();
     let rows = (count * per_preset).div_ceil(cols);
@@ -252,8 +324,14 @@ fn main() {
             .to_string();
         let text = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
         let mut stats = Stats::default();
+        let mut missing = Vec::new();
         let result = engine.load_preset(&text).and_then(|id| {
+            let added;
+            (added, missing) = add_textures(&mut engine, id, &texture_files);
             engine.switch_to(id, Transition::Cut)?;
+            for name in &added {
+                engine.remove_texture(name);
+            }
             for step in 0..steps {
                 let (samples, channels, rate) = match &music_file {
                     Some(m) => (m.step(step), m.channels, m.rate),
@@ -279,6 +357,9 @@ fn main() {
         match &result {
             Ok(()) => {
                 println!("{k:3} r{} c{}  {name}", row + 1, col + 1);
+                if !args.textures.is_empty() && !missing.is_empty() {
+                    println!("      missing textures: {}", missing.join(", "));
+                }
                 if args.stats.is_some() {
                     println!("      {}", stats.summary());
                     for [time, bass, mid, luma, motion] in &stats.rows {
