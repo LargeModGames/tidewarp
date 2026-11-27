@@ -1,0 +1,17 @@
+[package]
+name = "tidewarp-term"
+description = "Fast Kitty and Sixel encoders for animated RGBA frames in the terminal"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["terminal", "sixel", "kitty", "graphics", "animation"]
+categories = ["command-line-interface", "encoding", "graphics"]
+
+[lints]
+workspace = true
+
+[dependencies]
