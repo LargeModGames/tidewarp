@@ -126,7 +126,7 @@ With your own decoder, pass RGBA8 pixels to `TextureImage::new`. Images larger t
 graphics protocol or Sixel, fast enough for 60 frames per second:
 
 ```toml
-tidewarp-term = "0.1"
+tidewarp-term = "0.2"
 ```
 
 ## What works

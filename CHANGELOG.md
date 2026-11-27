@@ -6,6 +6,12 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+### Added
+
+- The `tidewarp-term` crate, released as 0.2.1 with the workspace version: a Kitty
+  encoder and a Sixel encoder with a median-cut palette per frame and tall pixels
+  through the aspect ratio, and `fit` for the render size of a cell area.
+
 ## [0.2.1] - 2026-11-27
 
 ### Added
