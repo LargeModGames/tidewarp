@@ -39,17 +39,21 @@ When a preset renders wrong or fails to load, name the preset and paste the erro
 
 ## Before you open a PR
 
-Run the local gate. CI runs the same three commands:
+Run the local gate. CI runs the same commands:
 
 ```bash
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo clippy --workspace --all-targets --features gpu -- -D warnings
+cargo test --workspace --features gpu
 ```
+
+The GPU tests skip themselves with a note when the machine has no GPU adapter.
 
 Also run any cargo command after you edit a `Cargo.toml`, so `Cargo.lock` updates. CI builds with `--locked` and fails on a stale lock.
 
-CI then runs clippy and the tests on Linux, Windows and macOS, and checks that the minimum Rust version still builds ([`ci.yml`](.github/workflows/ci.yml)).
+CI then runs clippy and the tests on Linux, Windows and macOS, runs them with the `gpu` feature on Linux, and checks that the minimum Rust version still builds with and without that feature ([`ci.yml`](.github/workflows/ci.yml)).
 
 Add or update tests when you change behavior, and add a line under `Unreleased` in [`CHANGELOG.md`](CHANGELOG.md) for a change users notice.
 
