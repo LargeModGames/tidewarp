@@ -26,6 +26,9 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   preset keys `FFTAttack` and `FFTDecay` set how fast the levels rise and fall (0 is
   instant, closer to 1 is slower; 0.5 and 0.7 when a preset leaves them out). A shader
   that does not call them costs nothing.
+- Three CC0 shader presets in `presets::SHADER`: Tidewarp Sunrise, Tidewarp Lasers and
+  Tidewarp Dancer. They follow the kick and the pitch of each lead note, and need
+  `Engine::with_gpu`.
 
 ### Changed
 

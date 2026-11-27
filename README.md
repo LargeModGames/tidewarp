@@ -103,8 +103,15 @@ MilkDrop 2 by comparing rendered output; most presets look the same, some detail
 
 ## Presets
 
-tidewarp ships six presets of its own (`tidewarp::presets::ALL`), under CC0. No
-third-party preset pack has a licence that permits redistribution, so load your own
+tidewarp ships nine presets of its own, under CC0:
+
+- six in `tidewarp::presets::ALL`, which every engine plays;
+- three in `tidewarp::presets::SHADER` (Tidewarp Sunrise, Tidewarp Lasers and Tidewarp
+  Dancer), which need `Engine::with_gpu`. Each kick moves the whole scene, and each
+  lead note between the kicks draws its own beam, fan or ring of petals, placed and
+  colored by the note's pitch through `get_fft`.
+
+No third-party preset pack has a licence that permits redistribution, so load your own
 preset files for more.
 
 tidewarp is not affiliated with Nullsoft, Winamp or the authors of MilkDrop.
