@@ -120,6 +120,15 @@ tidewarp = { version = "0.2", features = ["gpu", "textures"] }
 With your own decoder, pass RGBA8 pixels to `TextureImage::new`. Images larger than
 4096 pixels on a side are refused.
 
+### In a terminal
+
+[tidewarp-term](crates/tidewarp-term) encodes the frames for terminals with the Kitty
+graphics protocol or Sixel, fast enough for 60 frames per second:
+
+```toml
+tidewarp-term = "0.1"
+```
+
 ## What works
 
 - The `.milk` format: settings, per-frame, per-vertex and init code.
