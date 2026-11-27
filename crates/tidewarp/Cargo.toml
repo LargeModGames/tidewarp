@@ -14,6 +14,10 @@ categories = ["multimedia::audio", "graphics", "rendering"]
 [lints]
 workspace = true
 
+[package.metadata.docs.rs]
+features = ["gpu"]
+rustdoc-args = ["--cfg", "docsrs"]
+
 [dependencies]
 realfft = "3.5.1"
 wgslift = { git = "https://github.com/LargeModGames/wgslift", optional = true }

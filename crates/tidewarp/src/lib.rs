@@ -4,6 +4,9 @@
 //! audio device and keeps no clock. The host passes in preset text, audio samples
 //! and the time, and gets pixels back in a buffer it owns.
 //!
+//! With the `gpu` feature, `Engine::with_gpu` renders on the GPU and plays presets with
+//! pixel shaders.
+//!
 //! ```
 //! use tidewarp::{ComfortMode, Config, Engine, Transition, presets};
 //!
@@ -24,6 +27,8 @@
 //! }
 //! # Ok::<(), tidewarp::Error>(())
 //! ```
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod audio;
 mod canvas;
