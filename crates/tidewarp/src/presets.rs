@@ -37,6 +37,24 @@ pub const ALL: &[BuiltinPreset] = &[
     },
 ];
 
+/// Built-in presets with pixel shaders and MilkDrop 3's `get_fft`. They need an engine
+/// made with [`crate::Engine::with_gpu`] (feature `gpu`); other engines refuse them with
+/// [`crate::Error::NeedsShaders`].
+pub const SHADER: &[BuiltinPreset] = &[
+    BuiltinPreset {
+        name: "Tidewarp Sunrise",
+        text: include_str!("../presets/sunrise.milk"),
+    },
+    BuiltinPreset {
+        name: "Tidewarp Lasers",
+        text: include_str!("../presets/lasers.milk"),
+    },
+    BuiltinPreset {
+        name: "Tidewarp Dancer",
+        text: include_str!("../presets/dancer.milk"),
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -45,13 +63,20 @@ mod tests {
     const W: usize = 96;
     const H: usize = 54;
 
-    /// Renders three seconds and returns the last image.
-    fn run(preset: &BuiltinPreset, loud: bool) -> Vec<u8> {
-        let mut engine = Engine::new(Config {
+    fn config() -> Config {
+        Config {
             width: W as u32,
             height: H as u32,
             ..Config::default()
-        });
+        }
+    }
+
+    /// Renders three seconds and returns the last image.
+    fn run(preset: &BuiltinPreset, loud: bool) -> Vec<u8> {
+        run_on(Engine::new(config()), preset, loud)
+    }
+
+    fn run_on(mut engine: Engine, preset: &BuiltinPreset, loud: bool) -> Vec<u8> {
         let id = engine.load_preset(preset.text).unwrap();
         engine.switch_to(id, Transition::Cut).unwrap();
         let mut rgba = vec![0u8; W * H * 4];
@@ -89,10 +114,45 @@ mod tests {
 
     #[test]
     fn names_are_unique() {
-        let mut names: Vec<_> = ALL.iter().map(|p| p.name).collect();
+        let mut names: Vec<_> = ALL.iter().chain(SHADER).map(|p| p.name).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), ALL.len());
+        assert_eq!(names.len(), ALL.len() + SHADER.len());
+    }
+
+    #[test]
+    fn an_engine_without_a_gpu_refuses_the_shader_presets() {
+        for preset in SHADER {
+            let mut engine = Engine::new(config());
+            assert_eq!(
+                engine.load_preset(preset.text),
+                Err(crate::Error::NeedsShaders),
+                "{}",
+                preset.name
+            );
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn every_shader_preset_draws_and_reacts_to_music_on_the_gpu() {
+        let Ok(probe) = Engine::with_gpu(config()) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        drop(probe);
+        let gpu = || Engine::with_gpu(config()).unwrap();
+        for preset in SHADER {
+            let loud = run_on(gpu(), preset, true);
+            let level = brightness(&loud);
+            assert!(level > 0.01, "{} is too dark: {level}", preset.name);
+            let quiet = run_on(gpu(), preset, false);
+            assert_ne!(
+                loud, quiet,
+                "{} looks the same with and without music",
+                preset.name
+            );
+        }
     }
 
     #[test]
