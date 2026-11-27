@@ -30,6 +30,7 @@ To see shader presets, render a grid of presets from a folder into one PNG
 
 ```sh
 cargo run --release --features gpu --example contact_sheet -- path/to/presets sheet.png
+cargo run --release --features gpu,textures --example contact_sheet -- path/to/presets sheet.png --textures path/to/textures
 ```
 
 ## Use it
@@ -83,6 +84,42 @@ ends cannot hang the GPU. When the GPU device is lost or a GPU operation fails,
 `render_into` returns `Error::Gpu`; make a new engine then, or fall back to
 `Engine::new`.
 
+### Disk textures
+
+Many MilkDrop 2 shaders sample images by name, such as `sampler_clouds` or
+`sampler_worms`. tidewarp reads no files, so you supply them:
+
+1. Offer the names you have with `Engine::set_texture_names`, for example the file stems
+   of a texture folder. `sampler_rand00` to `sampler_rand15` pick from these names, and
+   `sampler_rand00_smalltiled` picks only names that start with `smalltiled`.
+2. After `load_preset`, ask `textures_needed` which ones the preset uses.
+3. Add each one with `add_texture` before `switch_to`.
+
+A texture you do not add samples mid-grey. `texsize_<name>` reports the size of the
+image you added. A running preset keeps its textures after `remove_texture`.
+
+```rust
+use tidewarp::TextureImage;
+
+engine.set_texture_names(stems); // for example ["clouds", "worms", ...]
+let id = engine.load_preset(&text)?;
+for name in engine.textures_needed(id) {
+    let bytes = read_texture_file(&name); // your file lookup
+    engine.add_texture(&name, TextureImage::decode(&bytes)?)?;
+}
+engine.switch_to(id, Transition::Blend(3.0))?;
+```
+
+`TextureImage::decode` reads JPEG, PNG and TGA files and needs the `textures` cargo
+feature:
+
+```toml
+tidewarp = { version = "0.2", features = ["gpu", "textures"] }
+```
+
+With your own decoder, pass RGBA8 pixels to `TextureImage::new`. Images larger than
+4096 pixels on a side are refused.
+
 ## What works
 
 - The `.milk` format: settings, per-frame, per-vertex and init code.
@@ -93,13 +130,15 @@ ends cannot hang the GPU. When the GPU device is lost or a GPU operation fails,
 - Warp and composite shaders, with the blur levels, noise textures and the per-frame
   shader values (feature `gpu`), and MilkDrop 3's `get_fft(pos)` and `get_fft_hz(freq)`
   with the `FFTAttack` and `FFTDecay` keys.
+- Disk textures by name and the `sampler_rand00` to `sampler_rand15` samplers, from
+  images the host adds (feature `gpu`; decoding with feature `textures`).
 - Blends between presets.
 - `ComfortMode::Off` (the default: presets as written) and
   `ComfortMode::Photosensitive` (slow brightness changes, dimmed peaks, slow blends).
 
 tidewarp is its own implementation, not a port. Its behaviour is checked against
 MilkDrop 2 by comparing rendered output; most presets look the same, some details
-(the `warp` wobble, disk textures) still differ.
+(the `warp` wobble) still differ.
 
 ## Presets
 
