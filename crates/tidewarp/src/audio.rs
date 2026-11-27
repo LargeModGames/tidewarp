@@ -29,8 +29,8 @@ const SILENCE: f64 = 1e-9;
 /// Log-spaced bins of the shader spectrum that `get_fft` samples.
 pub(crate) const FFT_BINS: usize = 512;
 /// The frequencies at `get_fft(0)` and `get_fft(1)`, in Hz.
-const FFT_LOW_HZ: f64 = 20.0;
-const FFT_HIGH_HZ: f64 = 20_000.0;
+pub(crate) const FFT_LOW_HZ: f64 = 20.0;
+pub(crate) const FFT_HIGH_HZ: f64 = 20_000.0;
 /// Levels this many dB under the top of the range give 0.
 const FFT_RANGE_DB: f64 = 50.0;
 /// The top of the range (level 1) sits this far above the running peak, which lands at 0.7.
@@ -62,11 +62,12 @@ pub(crate) struct FftSmoothing {
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 impl FftSmoothing {
     /// Each step a bin moves `1 - attack` of the way up, or `1 - decay` of the way down, to the new
-    /// level: 0 follows at once, closer to 1 is slower. Values outside 0..1 are clamped, and NaN
-    /// or infinite ones take the defaults.
+    /// level: 0 follows at once, closer to 1 is slower. Values are clamped to 0..0.99, so a bin
+    /// always moves, and NaN or infinite ones take the defaults.
     pub(crate) fn new(attack: f64, decay: f64) -> FftSmoothing {
-        let coefficient =
-            |v: f64, default: f64| (if v.is_finite() { v } else { default }).clamp(0.0, 1.0) as f32;
+        let coefficient = |v: f64, default: f64| {
+            (if v.is_finite() { v } else { default }).clamp(0.0, 0.99) as f32
+        };
         FftSmoothing {
             attack: coefficient(attack, DEFAULT_FFT_ATTACK),
             decay: coefficient(decay, DEFAULT_FFT_DECAY),
@@ -578,6 +579,16 @@ mod tests {
         feed(&mut audio, 440.0, 1.0, 2, &mut clock);
         assert!(audio.fft_levels().iter().all(|v| (0.0..=1.0).contains(v)));
         assert!(fft_at(&audio, 440.0) > 0.9);
+    }
+
+    #[test]
+    fn an_attack_or_decay_of_one_or_more_still_moves_the_levels() {
+        let mut smoothing = FftSmoothing::new(1.0, 5.0);
+        smoothing.update(&[1.0; FFT_BINS]);
+        let risen = smoothing.values()[0];
+        assert!(risen > 0.0);
+        smoothing.update(&[0.0; FFT_BINS]);
+        assert!(smoothing.values()[0] < risen);
     }
 
     #[test]
