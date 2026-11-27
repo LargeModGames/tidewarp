@@ -50,6 +50,8 @@ pub mod presets;
 mod raster;
 #[cfg(feature = "gpu")]
 mod shader;
+#[cfg(feature = "textures")]
+mod texture_folder;
 mod textures;
 mod vars;
 mod warp;
@@ -58,4 +60,6 @@ mod waves;
 pub use comfort::ComfortMode;
 pub use engine::{Config, Engine, Error, FrameInfo, MAX_SIDE, PresetId, STEP_SECONDS, Transition};
 pub use preset::ParseError;
+#[cfg(feature = "textures")]
+pub use texture_folder::TextureFolder;
 pub use textures::TextureImage;
