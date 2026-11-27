@@ -195,6 +195,19 @@ fn get_fft_spans_every_spectrum_bin() {
 }
 
 #[test]
+fn get_fft_hz_uses_the_spectrum_frequency_range() {
+    let (low, high) = (crate::audio::FFT_LOW_HZ, crate::audio::FFT_HIGH_HZ);
+    let mapping = format!(
+        "log(max(freq, {low:.1}) / {low:.1}) / log({:.1})",
+        high / low
+    );
+    assert!(
+        include_str!("predeclare.hlsl").contains(&mapping),
+        "{mapping}"
+    );
+}
+
+#[test]
 fn a_shader_without_get_fft_binds_no_spectrum() {
     let translated = translate(Stage::Comp, "shader_body { ret = GetPixel(uv); }").unwrap();
     assert!(
