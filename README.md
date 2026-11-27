@@ -91,7 +91,8 @@ ends cannot hang the GPU. When the GPU device is lost or a GPU operation fails,
   (instanced and textured).
 - Borders, motion vectors, video echo, gamma and the color filters.
 - Warp and composite shaders, with the blur levels, noise textures and the per-frame
-  shader values (feature `gpu`).
+  shader values (feature `gpu`), and MilkDrop 3's `get_fft(pos)` and `get_fft_hz(freq)`
+  with the `FFTAttack` and `FFTDecay` keys.
 - Blends between presets.
 - `ComfortMode::Off` (the default: presets as written) and
   `ComfortMode::Photosensitive` (slow brightness changes, dimmed peaks, slow blends).

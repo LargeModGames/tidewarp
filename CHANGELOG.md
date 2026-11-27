@@ -20,6 +20,12 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   ends cannot hang the GPU.
 - On the GPU, a blend starts the new preset from the old image, as on the CPU.
 - The docs on docs.rs include the `gpu` API.
+- MilkDrop 3's shader functions `get_fft(pos)` and `get_fft_hz(freq)` on the GPU: a
+  512-bin spectrum from 20 Hz (pos 0) to 20 kHz (pos 1) on a log scale, as levels from
+  0 to 1 with a running auto-gain, so quiet and loud music both fill the range. The
+  preset keys `FFTAttack` and `FFTDecay` set how fast the levels rise and fall (0 is
+  instant, closer to 1 is slower; 0.5 and 0.7 when a preset leaves them out). A shader
+  that does not call them costs nothing.
 
 ### Changed
 
