@@ -532,7 +532,8 @@ impl Engine {
 
     /// Adds a texture by name, compared without case, replacing one of the same name. Presets
     /// switched to after this sample it; running presets keep the textures they started with.
-    /// A GPU engine uploads it once and keeps no copy in memory.
+    /// A GPU engine uploads it once and keeps no copy in memory; an engine without a GPU
+    /// records only the name, because nothing samples it there.
     pub fn add_texture(&mut self, name: &str, image: TextureImage) -> Result<(), Error> {
         image.check()?;
         let stored = Stored {
