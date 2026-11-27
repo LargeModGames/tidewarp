@@ -2,7 +2,7 @@
 //! and its [`Surface`].
 
 use wgslift::reflection::UniformBuffer;
-use wgslift::types::SamplerDim;
+use wgslift::SamplerDim;
 
 use crate::audio::Levels;
 use crate::canvas::Rgb;

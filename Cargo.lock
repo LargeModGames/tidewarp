@@ -1149,16 +1149,16 @@ dependencies = [
 
 [[package]]
 name = "wgslift"
-version = "0.0.0"
-source = "git+https://github.com/LargeModGames/wgslift#cb736d24dabb40f26337da8cc1f7e5ff1239892e"
+version = "0.1.0"
+source = "git+https://github.com/LargeModGames/wgslift#608454a40868ca8b3b725f8673d6ed5dd722d08c"
 dependencies = [
  "wgslift-syntax",
 ]
 
 [[package]]
 name = "wgslift-syntax"
-version = "0.0.0"
-source = "git+https://github.com/LargeModGames/wgslift#cb736d24dabb40f26337da8cc1f7e5ff1239892e"
+version = "0.1.0"
+source = "git+https://github.com/LargeModGames/wgslift#608454a40868ca8b3b725f8673d6ed5dd722d08c"
 
 [[package]]
 name = "winapi-util"
