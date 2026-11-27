@@ -43,7 +43,7 @@ pub(crate) struct CustomShape {
 /// Why a preset could not be parsed. Later versions may add reasons, so a `match` needs a
 /// wildcard arm:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0004
 /// fn reason(e: tidewarp::ParseError) -> &'static str {
 ///     match e {
 ///         tidewarp::ParseError::TooLarge => "too large",

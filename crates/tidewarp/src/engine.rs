@@ -641,7 +641,8 @@ impl Engine {
 
     /// Advances the simulation to `time_seconds` and writes the image as RGBA rows into `rgba`.
     ///
-    /// `time_seconds` is the host's clock; only differences between calls matter.
+    /// `time_seconds` is the host's clock; only differences between calls matter. A preset whose
+    /// code runs out of fuel runs one step per call, so it slows down instead of stalling the host.
     /// Rows start `stride` bytes apart, and each row holds `width * 4` bytes.
     pub fn render_into(
         &mut self,
