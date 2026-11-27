@@ -328,10 +328,11 @@ fn main() {
         let result = engine.load_preset(&text).and_then(|id| {
             let added;
             (added, missing) = add_textures(&mut engine, id, &texture_files);
-            engine.switch_to(id, Transition::Cut)?;
+            let switched = engine.switch_to(id, Transition::Cut);
             for name in &added {
                 engine.remove_texture(name);
             }
+            switched?;
             for step in 0..steps {
                 let (samples, channels, rate) = match &music_file {
                     Some(m) => (m.step(step), m.channels, m.rate),
