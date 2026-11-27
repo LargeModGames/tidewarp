@@ -2,13 +2,16 @@
 //!
 //! Usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH]
 //!     [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE]
-//!     [--comfort off|photosensitive]
+//!     [--comfort off|photosensitive] [--music FILE] [--times T1,T2,...]
 //!
 //! The presets are spread evenly over the sorted folder, so a run shows a sample of
 //! the whole collection. A legend with the name of each cell goes to stdout.
 //! `--cells` also writes each cell as `NN.png`, `--list` writes the chosen preset
 //! paths one per line, and `--wav` writes the test music, so another player can
 //! render the same presets with the same sound for a side-by-side comparison.
+//! `--music` plays a 16-bit PCM WAV file instead of the test music. `--times` gives
+//! each preset one row with a frame at each of the times in seconds (cells are then
+//! written as `NN_JJ.png`).
 
 use std::path::{Path, PathBuf};
 
@@ -28,6 +31,8 @@ struct Args {
     list: Option<PathBuf>,
     wav: Option<PathBuf>,
     comfort: ComfortMode,
+    music: Option<PathBuf>,
+    times: Vec<f64>,
 }
 
 fn parse_args() -> Option<Args> {
@@ -46,6 +51,8 @@ fn parse_args() -> Option<Args> {
         wav: None,
         // A side-by-side check needs the presets as written, without motion or flash limits.
         comfort: ComfortMode::Off,
+        music: None,
+        times: Vec::new(),
     };
     while let Some(flag) = it.next() {
         let value = it.next()?;
@@ -57,6 +64,13 @@ fn parse_args() -> Option<Args> {
             "--cells" => args.cells = Some(value.into()),
             "--list" => args.list = Some(value.into()),
             "--wav" => args.wav = Some(value.into()),
+            "--music" => args.music = Some(value.into()),
+            "--times" => {
+                args.times = value
+                    .split(',')
+                    .map(|t| t.trim().parse().ok().filter(|t: &f64| *t >= 0.0))
+                    .collect::<Option<_>>()?;
+            }
             "--comfort" => {
                 args.comfort = match value.as_str() {
                     "off" => ComfortMode::Off,
@@ -139,7 +153,27 @@ fn main() {
     let picks: Vec<&PathBuf> = (0..count)
         .map(|k| &presets[k * presets.len() / count])
         .collect();
-    let steps = (args.seconds / STEP_SECONDS).round().max(1.0) as usize;
+    let music_file = args.music.as_ref().map(|path| {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| read_wav(&bytes))
+            .unwrap_or_else(|| {
+                eprintln!("cannot read {} as a 16-bit PCM WAV file", path.display());
+                std::process::exit(1);
+            })
+    });
+    let to_step = |seconds: f64| (seconds / STEP_SECONDS).round().max(1.0) as usize;
+    let snapshots: Vec<usize> = if args.times.is_empty() {
+        vec![to_step(args.seconds)]
+    } else {
+        args.times.iter().map(|&t| to_step(t)).collect()
+    };
+    let steps = snapshots.iter().copied().max().unwrap_or(1);
+    let cols = if args.times.is_empty() {
+        args.cols
+    } else {
+        snapshots.len()
+    };
     let written = (|| -> std::io::Result<()> {
         if let Some(list) = &args.list {
             let lines: Vec<String> = picks.iter().map(|p| p.display().to_string()).collect();
@@ -175,13 +209,34 @@ fn main() {
     };
     println!("GPU: {}", engine.gpu_name().unwrap_or("?"));
 
-    let rows = count.div_ceil(args.cols);
-    let (sheet_w, sheet_h) = (
-        args.cols * cw + (args.cols + 1) * GAP,
-        rows * ch + (rows + 1) * GAP,
-    );
+    let per_preset = snapshots.len();
+    let rows = (count * per_preset).div_ceil(cols);
+    let (sheet_w, sheet_h) = (cols * cw + (cols + 1) * GAP, rows * ch + (rows + 1) * GAP);
     let mut sheet = vec![24u8; sheet_w * sheet_h * 3];
     let mut rgba = vec![0u8; cw * ch * 4];
+    let mut place = |rgba: &[u8], cell: usize| {
+        let (row, col) = (cell / cols, cell % cols);
+        let (x0, y0) = (GAP + col * (cw + GAP), GAP + row * (ch + GAP));
+        for y in 0..ch {
+            for x in 0..cw {
+                let s = (y * cw + x) * 4;
+                let d = ((y0 + y) * sheet_w + x0 + x) * 3;
+                sheet[d..d + 3].copy_from_slice(&rgba[s..s + 3]);
+            }
+        }
+        if let Some(dir) = &args.cells {
+            let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+            let name = if args.times.is_empty() {
+                format!("{cell:02}.png")
+            } else {
+                format!("{:02}_{:02}.png", cell / per_preset, cell % per_preset)
+            };
+            let path = dir.join(name);
+            if let Err(e) = std::fs::write(&path, png(cw, ch, &rgb)) {
+                eprintln!("cannot write {}: {e}", path.display());
+            }
+        }
+    };
     let started = std::time::Instant::now();
     for (k, path) in picks.iter().enumerate() {
         let name = path
@@ -193,33 +248,32 @@ fn main() {
         let result = engine.load_preset(&text).and_then(|id| {
             engine.switch_to(id, Transition::Cut)?;
             for step in 0..steps {
-                engine.push_pcm(&music(step, 44_100), 2, 44_100);
+                match &music_file {
+                    Some(m) => engine.push_pcm(&m.step(step), m.channels, m.rate),
+                    None => engine.push_pcm(&music(step, 44_100), 2, 44_100),
+                }
                 engine.render_into(step as f64 * STEP_SECONDS, &mut rgba, cw * 4)?;
+                for (j, _) in snapshots
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| **s == step + 1)
+                {
+                    place(&rgba, k * per_preset + j);
+                }
             }
             engine.unload_preset(id)
         });
-        let (row, col) = (k / args.cols, k % args.cols);
-        let (x0, y0) = (GAP + col * (cw + GAP), GAP + row * (ch + GAP));
+        let first = k * per_preset;
+        let (row, col) = (first / cols, first % cols);
         match &result {
             Ok(()) => println!("{k:3} r{} c{}  {name}", row + 1, col + 1),
             Err(e) => {
                 println!("{k:3} r{} c{}  {name}  FAILED: {e}", row + 1, col + 1);
                 rgba.chunks_mut(4)
                     .for_each(|p| p.copy_from_slice(&[90, 0, 0, 255]));
-            }
-        }
-        for y in 0..ch {
-            for x in 0..cw {
-                let s = (y * cw + x) * 4;
-                let d = ((y0 + y) * sheet_w + x0 + x) * 3;
-                sheet[d..d + 3].copy_from_slice(&rgba[s..s + 3]);
-            }
-        }
-        if let Some(dir) = &args.cells {
-            let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-            let path = dir.join(format!("{k:02}.png"));
-            if let Err(e) = std::fs::write(&path, png(cw, ch, &rgb)) {
-                eprintln!("cannot write {}: {e}", path.display());
+                for j in 0..per_preset {
+                    place(&rgba, first + j);
+                }
             }
         }
     }
@@ -232,6 +286,70 @@ fn main() {
         std::process::exit(1);
     }
     println!("wrote {}", args.out.display());
+}
+
+/// Interleaved samples from a WAV file.
+struct Music {
+    samples: Vec<f32>,
+    channels: u8,
+    rate: u32,
+}
+
+impl Music {
+    /// The samples for one step, with silence after the end of the file.
+    fn step(&self, step: usize) -> Vec<f32> {
+        let at = |s: usize| {
+            (s as f64 * f64::from(self.rate) * STEP_SECONDS).round() as usize
+                * usize::from(self.channels)
+        };
+        let (start, end) = (at(step), at(step + 1));
+        let mut out =
+            self.samples[start.min(self.samples.len())..end.min(self.samples.len())].to_vec();
+        out.resize(end - start, 0.0);
+        out
+    }
+}
+
+/// Reads a 16-bit PCM WAV file.
+fn read_wav(bytes: &[u8]) -> Option<Music> {
+    if bytes.get(0..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let u16_at = |b: &[u8], i: usize| Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?));
+    let mut format = None;
+    let mut pos = 12;
+    while pos + 8 <= bytes.len() {
+        let len = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
+        let body = &bytes[pos + 8..(pos + 8).saturating_add(len).min(bytes.len())];
+        match &bytes[pos..pos + 4] {
+            b"fmt " => {
+                let tag = u16_at(body, 0)?;
+                let channels = u8::try_from(u16_at(body, 2)?).ok()?;
+                let rate = u32::from_le_bytes(body.get(4..8)?.try_into().ok()?);
+                if !matches!(tag, 1 | 0xfffe) || u16_at(body, 14)? != 16 || channels == 0 {
+                    return None;
+                }
+                format = Some((channels, rate));
+            }
+            b"data" => {
+                let (channels, rate) = format?;
+                let samples = body
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&b| f32::from(i16::from_le_bytes(b)) / 32_768.0)
+                    .collect();
+                return Some(Music {
+                    samples,
+                    channels,
+                    rate,
+                });
+            }
+            _ => {}
+        }
+        pos = pos.saturating_add(8 + len + (len & 1));
+    }
+    None
 }
 
 /// A 16-bit PCM WAV file from interleaved stereo samples.

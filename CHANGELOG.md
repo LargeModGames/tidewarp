@@ -12,7 +12,9 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   feature and `Engine::with_gpu`, with the blur levels, noise textures and per-frame
   shader values. Shaders translate from HLSL to WGSL with wgslift at load time.
 - `ComfortMode::Photosensitive`: slow brightness changes, dimmed peaks and slow blends.
-- The `contact_sheet` example renders a grid of presets into a PNG.
+- The `contact_sheet` example renders a grid of presets into a PNG, with the test music
+  or a WAV file (`--music`), and optionally one row of frames over time per preset
+  (`--times`).
 
 ### Changed
 
