@@ -4,6 +4,7 @@ use std::sync::mpsc;
 
 use super::draw::{self, Batch, DrawVertex};
 use super::{DRAW_STRIDE, GRID_STRIDE, Gpu, GpuError, Program, ProgramTexture, Source};
+use crate::audio::FFT_BINS;
 use crate::canvas::Rgb;
 use crate::draw::DrawList;
 use crate::engine::STEP_SECONDS;
@@ -43,6 +44,8 @@ pub(crate) struct Surface {
     draw_vertices: Vec<DrawVertex>,
     batches: Vec<Batch>,
     steps: u64,
+    /// The `get_fft` levels, only when a shader samples them.
+    spectrum: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 impl Surface {
@@ -55,7 +58,9 @@ impl Surface {
         comp: Option<Program>,
     ) -> Result<Surface, GpuError> {
         let mut blur_levels = 0;
+        let mut spectrum = false;
         for t in warp.iter().chain(&comp).flat_map(|p| &p.textures) {
+            spectrum |= t.source == Source::Spectrum;
             let dims = t.source.dims(t.dims);
             if dims != t.dims || !(2..=3).contains(&dims) {
                 return Err(GpuError(format!(
@@ -93,6 +98,7 @@ impl Surface {
                 draw_vertices: Vec::new(),
                 batches: Vec::new(),
                 steps: 0,
+                spectrum: spectrum.then(|| spectrum_texture(&gpu.device)),
             };
             surface.bind(gpu);
             surface
@@ -123,6 +129,32 @@ impl Surface {
         let from = &old.targets.canvases[old.current];
         let [a, b] = &self.targets.canvases;
         gpu.scoped(|| copy(gpu, &[(from, a), (from, b)]))
+    }
+
+    /// True when a shader samples the `get_fft` levels.
+    pub(crate) fn samples_spectrum(&self) -> bool {
+        self.spectrum.is_some()
+    }
+
+    /// Uploads the `get_fft` levels, [`FFT_BINS`] values in 0..1, for the next passes.
+    pub(crate) fn write_spectrum(&self, gpu: &Gpu, levels: &[f32]) {
+        let Some((texture, _)) = &self.spectrum else {
+            return;
+        };
+        let texels: Vec<u8> = levels
+            .iter()
+            .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+            .collect();
+        gpu.queue.write_texture(
+            texture.as_image_copy(),
+            &texels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(FFT_BINS as u32),
+                rows_per_image: Some(1),
+            },
+            texture.size(),
+        );
     }
 
     /// One simulation step: the warp pass from the previous canvas into the next one, then the draw list
@@ -242,8 +274,9 @@ impl Surface {
     /// Makes the bind groups that depend on the size-dependent textures.
     fn bind(&mut self, gpu: &Gpu) {
         let t = &self.targets;
-        self.warp.bind(gpu, &t.canvases, &t.blurs);
-        self.comp.bind(gpu, &t.canvases, &t.blurs);
+        let spectrum = self.spectrum.as_ref().map(|(_, view)| view);
+        self.warp.bind(gpu, &t.canvases, &t.blurs, spectrum);
+        self.comp.bind(gpu, &t.canvases, &t.blurs, spectrum);
         self.draw_groups = t
             .canvases
             .iter()
@@ -438,7 +471,13 @@ impl Stage {
         }
     }
 
-    fn bind(&mut self, gpu: &Gpu, canvases: &[wgpu::TextureView; 2], blurs: &[BlurLevel]) {
+    fn bind(
+        &mut self,
+        gpu: &Gpu,
+        canvases: &[wgpu::TextureView; 2],
+        blurs: &[BlurLevel],
+        spectrum: Option<&wgpu::TextureView>,
+    ) {
         self.groups = canvases
             .iter()
             .map(|main| {
@@ -454,7 +493,7 @@ impl Stage {
                         Source::Main => main,
                         Source::Blur(n) => &blurs[usize::from(*n) - 1].view,
                         Source::Noise(noise) => &gpu.noise[*noise as usize],
-                        Source::Spectrum => &gpu.grey[0],
+                        Source::Spectrum => spectrum.unwrap_or(&gpu.grey[0]),
                         Source::User(_) => &gpu.grey[usize::from(t.dims == 3)],
                     };
                     entries.push(wgpu::BindGroupEntry {
@@ -613,6 +652,26 @@ fn hue(p: [f64; 2], time: f64) -> [f32; 3] {
         let turn = std::f64::consts::TAU * (phase + k as f64 / 3.0);
         (0.6 + 0.4 * turn.cos()) as f32
     })
+}
+
+/// One row of [`FFT_BINS`] R8 texels, zero until the first step writes it.
+fn spectrum_texture(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: FFT_BINS as u32,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    (texture, view)
 }
 
 fn builtin_texture(texture_binding: u32, wrap: bool) -> ProgramTexture {

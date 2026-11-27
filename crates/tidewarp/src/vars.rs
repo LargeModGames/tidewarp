@@ -1,5 +1,6 @@
 //! The per-frame variables a preset can write, with their file keys and defaults.
 
+use crate::audio::{DEFAULT_FFT_ATTACK, DEFAULT_FFT_DECAY};
 use crate::preset::Preset;
 
 macro_rules! frame_vars {
@@ -144,6 +145,11 @@ pub(crate) struct Settings {
     pub(crate) wave_alpha_end: f64,
     /// True when the preset carries warp or composite shader code.
     pub(crate) has_shaders: bool,
+    /// `FFTAttack` and `FFTDecay`: how slowly the `get_fft` levels rise and fall, 0 to 1.
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    pub(crate) fft_attack: f64,
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    pub(crate) fft_decay: f64,
 }
 
 impl Settings {
@@ -158,6 +164,8 @@ impl Settings {
             wave_alpha_end: preset.value(&["fmodwavealphaend"], 0.95),
             has_shaders: !preset.warp_shader.trim().is_empty()
                 || !preset.comp_shader.trim().is_empty(),
+            fft_attack: preset.value(&["fftattack"], DEFAULT_FFT_ATTACK),
+            fft_decay: preset.value(&["fftdecay"], DEFAULT_FFT_DECAY),
         }
     }
 }
@@ -213,5 +221,14 @@ mod tests {
         assert_eq!(settings.wave_scale, 2.0);
         assert!(settings.wave_alpha_by_volume);
         assert!(settings.has_shaders);
+    }
+
+    #[test]
+    fn fft_attack_and_decay_come_from_their_keys_or_the_defaults() {
+        let preset = Preset::parse("FFTAttack=0.300\nFFTDecay=0.850\n").unwrap();
+        let settings = Settings::from_preset(&preset);
+        assert_eq!((settings.fft_attack, settings.fft_decay), (0.3, 0.85));
+        let older = Settings::from_preset(&Preset::parse("zoom=1\n").unwrap());
+        assert_eq!((older.fft_attack, older.fft_decay), (0.5, 0.7));
     }
 }

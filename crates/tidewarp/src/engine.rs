@@ -196,6 +196,8 @@ struct StepInput<'a> {
     right: &'a [f32],
     spectrum: &'a [f32],
     #[cfg(feature = "gpu")]
+    fft_levels: &'a [f32],
+    #[cfg(feature = "gpu")]
     gpu: Option<&'a Gpu>,
 }
 
@@ -301,6 +303,7 @@ impl Instance {
                 params: &self.params,
                 levels: inputs.levels,
                 q: &q,
+                fft_levels: input.fft_levels,
             };
             run.step(gpu, &self.mesh, &self.draw, &step);
             return out_of_fuel;
@@ -525,6 +528,7 @@ impl Engine {
                 self.config.height,
                 instance.template.shaders.clone(),
                 self.config.seed ^ id.slot as u64 ^ id.generation.rotate_left(32),
+                &instance.template.settings,
             )?;
             instance.gpu = Some(run);
         }
@@ -620,6 +624,8 @@ impl Engine {
             left: &self.left,
             right: &self.right,
             spectrum: self.audio.spectrum(),
+            #[cfg(feature = "gpu")]
+            fft_levels: self.audio.fft_levels(),
             #[cfg(feature = "gpu")]
             gpu: self.gpu.as_ref(),
         };

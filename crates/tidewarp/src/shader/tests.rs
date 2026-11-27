@@ -188,6 +188,13 @@ fn get_fft_and_get_fft_hz_sample_the_spectrum_with_filter_and_clamp() {
 }
 
 #[test]
+fn get_fft_spans_every_spectrum_bin() {
+    let bins = crate::audio::FFT_BINS;
+    let mapping = format!("* {}.0 + 0.5) / {bins}.0", bins - 1);
+    assert!(include_str!("predeclare.hlsl").contains(&mapping));
+}
+
+#[test]
 fn a_shader_without_get_fft_binds_no_spectrum() {
     let translated = translate(Stage::Comp, "shader_body { ret = GetPixel(uv); }").unwrap();
     assert!(

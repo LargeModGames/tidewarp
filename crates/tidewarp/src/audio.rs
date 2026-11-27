@@ -26,6 +26,71 @@ const MAX_RATIO: f64 = 5.0;
 /// Below this long-term energy the input counts as silence.
 const SILENCE: f64 = 1e-9;
 
+/// Log-spaced bins of the shader spectrum that `get_fft` samples.
+pub(crate) const FFT_BINS: usize = 512;
+/// The frequencies at `get_fft(0)` and `get_fft(1)`, in Hz.
+const FFT_LOW_HZ: f64 = 20.0;
+const FFT_HIGH_HZ: f64 = 20_000.0;
+/// Levels this many dB under the top of the range give 0.
+const FFT_RANGE_DB: f64 = 50.0;
+/// The top of the range (level 1) sits this far above the running peak, which lands at 0.7.
+const FFT_HEADROOM_DB: f64 = 15.0;
+/// The running peak never falls below this, so faint noise is not raised to full height.
+const FFT_QUIETEST_PEAK_DB: f64 = -60.0;
+/// Time constant of the running peak when the music gets louder.
+const FFT_PEAK_RISE_SECONDS: f64 = 0.5;
+/// Added per octave above 1 kHz (removed below), so typical music looks level across the bins.
+const FFT_TILT_DB_PER_OCTAVE: f64 = 3.0;
+/// `FFTAttack` and `FFTDecay` of a preset that leaves them out.
+pub(crate) const DEFAULT_FFT_ATTACK: f64 = 0.5;
+pub(crate) const DEFAULT_FFT_DECAY: f64 = 0.7;
+
+/// The frequency at `position` on the `get_fft` axis: 20 Hz at 0, 20 kHz at 1, logarithmic.
+fn fft_hz(position: f64) -> f64 {
+    FFT_LOW_HZ * (FFT_HIGH_HZ / FFT_LOW_HZ).powf(position)
+}
+
+/// The spectrum levels one preset's shaders read, smoothed per bin with its `FFTAttack` and `FFTDecay`.
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+pub(crate) struct FftSmoothing {
+    attack: f32,
+    decay: f32,
+    values: Vec<f32>,
+}
+
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+impl FftSmoothing {
+    /// Each step a bin moves `1 - attack` of the way up, or `1 - decay` of the way down, to the new
+    /// level: 0 follows at once, closer to 1 is slower. Values outside 0..1 are clamped, and NaN
+    /// or infinite ones take the defaults.
+    pub(crate) fn new(attack: f64, decay: f64) -> FftSmoothing {
+        let coefficient =
+            |v: f64, default: f64| (if v.is_finite() { v } else { default }).clamp(0.0, 1.0) as f32;
+        FftSmoothing {
+            attack: coefficient(attack, DEFAULT_FFT_ATTACK),
+            decay: coefficient(decay, DEFAULT_FFT_DECAY),
+            values: vec![0.0; FFT_BINS],
+        }
+    }
+
+    /// Moves every bin towards `levels`, one simulation step.
+    pub(crate) fn update(&mut self, levels: &[f32]) {
+        for (value, target) in self.values.iter_mut().zip(levels) {
+            let keep = if *target > *value {
+                self.attack
+            } else {
+                self.decay
+            };
+            *value = target + (*value - target) * keep;
+        }
+    }
+
+    pub(crate) fn values(&self) -> &[f32] {
+        &self.values
+    }
+}
+
 /// The levels presets read as `bass`, `mid`, `treb` and their `_att` forms.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Levels {
@@ -64,6 +129,10 @@ pub(crate) struct Audio {
     att: [f64; 3],
     started: bool,
     levels: Levels,
+    fft_db: Vec<f64>,
+    fft_levels: Vec<f32>,
+    /// The running loudest `fft_db` bin, in dB; `None` before the first analysis.
+    fft_peak_db: Option<f64>,
     /// Samples of an unfinished frame from the last push, and that push's channel count.
     pending: Vec<f32>,
     pending_channels: u8,
@@ -102,6 +171,9 @@ impl Default for Audio {
             att: [1.0; 3],
             started: false,
             levels: Levels::default(),
+            fft_db: vec![f64::NEG_INFINITY; FFT_BINS],
+            fft_levels: vec![0.0; FFT_BINS],
+            fft_peak_db: None,
             pending: Vec::new(),
             pending_channels: 0,
         }
@@ -219,10 +291,60 @@ impl Audio {
             mid_att: self.att[1],
             treb_att: self.att[2],
         };
+        self.analyze_fft_levels(dt);
+    }
+
+    /// Fills `fft_levels`: per log bin, the strongest FFT bin inside it (or the linear
+    /// interpolation at its centre when none falls inside) in dB plus the tilt, mapped to 0..1
+    /// over `FFT_RANGE_DB` under a top that follows the loudest bin (rising in 0.5 s, falling in
+    /// `LONG_SECONDS`), so quiet and loud music both use the range.
+    fn analyze_fft_levels(&mut self, dt: f64) {
+        let hz_per_bin = f64::from(self.rate) / WINDOW as f64;
+        let step = 1.0 / (FFT_BINS - 1) as f64;
+        let ratio = fft_hz(step) / FFT_LOW_HZ;
+        let last = self.spectrum.len() - 1;
+        let mut loudest = f64::NEG_INFINITY;
+        for (i, db) in self.fft_db.iter_mut().enumerate() {
+            let hz = fft_hz(i as f64 * step);
+            let centre = hz / hz_per_bin;
+            let mut magnitude = if centre < last as f64 {
+                let (k, t) = (centre.floor() as usize, centre.fract() as f32);
+                self.spectrum[k] + (self.spectrum[k + 1] - self.spectrum[k]) * t
+            } else {
+                0.0
+            };
+            let (low, high) = (centre / ratio.sqrt(), centre * ratio.sqrt());
+            let inside = (low.ceil() as usize)..=(high.floor() as usize).min(last);
+            for k in inside {
+                magnitude = magnitude.max(self.spectrum[k]);
+            }
+            *db = 20.0 * f64::from(magnitude).log10()
+                + FFT_TILT_DB_PER_OCTAVE * (hz / 1_000.0).log2();
+            loudest = loudest.max(*db);
+        }
+        let loudest = loudest.max(FFT_QUIETEST_PEAK_DB);
+        let peak = self.fft_peak_db.get_or_insert(loudest);
+        let seconds = if loudest > *peak {
+            FFT_PEAK_RISE_SECONDS
+        } else {
+            LONG_SECONDS
+        };
+        *peak += (loudest - *peak) * (1.0 - (-dt.max(0.0) / seconds).exp());
+        let top = *peak + FFT_HEADROOM_DB;
+        for (level, db) in self.fft_levels.iter_mut().zip(&self.fft_db) {
+            let v = 1.0 + (db - top) / FFT_RANGE_DB;
+            *level = if v > 0.0 { v.min(1.0) as f32 } else { 0.0 };
+        }
     }
 
     pub(crate) fn levels(&self) -> Levels {
         self.levels
+    }
+
+    /// The spectrum on the `get_fft` axis before smoothing, [`FFT_BINS`] levels in 0..1.
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    pub(crate) fn fft_levels(&self) -> &[f32] {
+        &self.fft_levels
     }
 
     /// Magnitude spectrum of the latest window, from 0 Hz up to half the sample rate.
@@ -400,5 +522,92 @@ mod tests {
         let mut out = [0.0; 1];
         audio.waveform(0, &mut out);
         assert_eq!(out, [0.5]);
+    }
+
+    fn fft_at(audio: &Audio, hz: f64) -> f32 {
+        let position = (hz / 20.0).ln() / 1_000f64.ln();
+        audio.fft_levels()[(position * (FFT_BINS - 1) as f64).round() as usize]
+    }
+
+    #[test]
+    fn fft_positions_run_logarithmically_from_20_hz_to_20_khz() {
+        assert!((fft_hz(0.0) - 20.0).abs() < 1e-9);
+        assert!((fft_hz(1.0) - 20_000.0).abs() < 1e-6);
+        assert!((fft_hz(0.5) - 632.455_532).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_sine_lifts_the_fft_level_at_its_own_frequency() {
+        let mut audio = Audio::default();
+        let mut clock = 0;
+        feed(&mut audio, 440.0, 0.5, 60, &mut clock);
+        let (at, high, low) = (
+            fft_at(&audio, 440.0),
+            fft_at(&audio, 4_000.0),
+            fft_at(&audio, 60.0),
+        );
+        assert!(at > 0.5, "440 Hz = {at}");
+        assert!(high < 0.05 && low < 0.05, "4 kHz = {high}, 60 Hz = {low}");
+    }
+
+    #[test]
+    fn silence_gives_zero_fft_levels() {
+        let mut audio = Audio::default();
+        let mut clock = 0;
+        feed(&mut audio, 440.0, 0.0, 10, &mut clock);
+        assert!(audio.fft_levels().iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn quiet_and_loud_music_reach_the_same_fft_level() {
+        let level = |amplitude: f64| {
+            let mut audio = Audio::default();
+            let mut clock = 0;
+            feed(&mut audio, 440.0, amplitude, 300, &mut clock);
+            fft_at(&audio, 440.0)
+        };
+        let (quiet, loud) = (level(0.02), level(0.8));
+        assert!((quiet - loud).abs() < 0.05, "quiet {quiet}, loud {loud}");
+    }
+
+    #[test]
+    fn fft_levels_stay_between_zero_and_one() {
+        let mut audio = Audio::default();
+        let mut clock = 0;
+        feed(&mut audio, 440.0, 0.01, 200, &mut clock);
+        feed(&mut audio, 440.0, 1.0, 2, &mut clock);
+        assert!(audio.fft_levels().iter().all(|v| (0.0..=1.0).contains(v)));
+        assert!(fft_at(&audio, 440.0) > 0.9);
+    }
+
+    #[test]
+    fn a_slower_attack_rises_later_and_a_slower_decay_falls_later() {
+        let run = |attack: f64, decay: f64| {
+            let mut smoothing = FftSmoothing::new(attack, decay);
+            let (on, off) = (vec![1.0; FFT_BINS], vec![0.0; FFT_BINS]);
+            smoothing.update(&on);
+            smoothing.update(&on);
+            let risen = smoothing.values()[7];
+            smoothing.update(&off);
+            (risen, smoothing.values()[7])
+        };
+        let (instant_rise, instant_fall) = run(0.0, 0.0);
+        assert_eq!((instant_rise, instant_fall), (1.0, 0.0));
+        let (fast, _) = run(0.2, 0.0);
+        let (slow, _) = run(0.8, 0.0);
+        assert!(fast > slow && slow > 0.0, "fast {fast}, slow {slow}");
+        let (_, quick_fall) = run(0.0, 0.2);
+        let (_, slow_fall) = run(0.0, 0.9);
+        assert!(quick_fall < slow_fall && slow_fall < 1.0);
+        assert!((slow_fall - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fft_smoothing_defaults_to_attack_one_half_and_decay_seven_tenths() {
+        let mut smoothing = FftSmoothing::new(f64::NAN, f64::INFINITY);
+        smoothing.update(&[1.0; FFT_BINS]);
+        assert!((smoothing.values()[0] - 0.5).abs() < 1e-6);
+        smoothing.update(&[0.0; FFT_BINS]);
+        assert!((smoothing.values()[0] - 0.35).abs() < 1e-6);
     }
 }

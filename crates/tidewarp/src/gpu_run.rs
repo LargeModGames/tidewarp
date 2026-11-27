@@ -4,7 +4,7 @@
 use wgslift::SamplerDim;
 use wgslift::reflection::UniformBuffer;
 
-use crate::audio::Levels;
+use crate::audio::{FftSmoothing, Levels};
 use crate::canvas::Rgb;
 use crate::draw::DrawList;
 use crate::engine::{Error, STEP_SECONDS};
@@ -14,7 +14,7 @@ use crate::preset::Preset;
 use crate::shader::{
     self, FrameValues, NoiseKind, ShaderClock, Stage, TextureKind, Translated, write_uniforms,
 };
-use crate::vars::FrameParams;
+use crate::vars::{FrameParams, Settings};
 use crate::warp::Mesh;
 
 /// The entry point name of every translated preset shader.
@@ -102,6 +102,8 @@ pub(crate) struct GpuStep<'a> {
     pub(crate) params: &'a FrameParams,
     pub(crate) levels: Levels,
     pub(crate) q: &'a [f64; Q_COUNT],
+    /// The `get_fft` levels of this step before smoothing.
+    pub(crate) fft_levels: &'a [f32],
 }
 
 /// A preset running on the GPU.
@@ -109,6 +111,8 @@ pub(crate) struct GpuRun {
     surface: Surface,
     shaders: Shaders,
     clock: ShaderClock,
+    /// Smooths the `get_fft` levels, when a shader samples them.
+    fft: Option<FftSmoothing>,
     values: FrameValues,
     warp_bytes: Vec<u8>,
     comp_bytes: Vec<u8>,
@@ -124,6 +128,7 @@ impl GpuRun {
         height: u32,
         shaders: Shaders,
         seed: u64,
+        settings: &Settings,
     ) -> Result<GpuRun, Error> {
         let program = |s: &Option<Shader>| s.as_ref().map(|s| s.program.clone());
         let surface = Surface::new(
@@ -135,6 +140,9 @@ impl GpuRun {
         )
         .map_err(|e| Error::Gpu(e.0))?;
         Ok(GpuRun {
+            fft: surface
+                .samples_spectrum()
+                .then(|| FftSmoothing::new(settings.fft_attack, settings.fft_decay)),
             surface,
             shaders,
             clock: ShaderClock::new(seed),
@@ -180,6 +188,10 @@ impl GpuRun {
             if let Some(buffer) = shader.as_ref().and_then(|s| s.uniforms.as_ref()) {
                 write_uniforms(buffer, &self.values, &size_of, bytes);
             }
+        }
+        if let Some(fft) = self.fft.as_mut() {
+            fft.update(input.fft_levels);
+            self.surface.write_spectrum(gpu, fft.values());
         }
         let ranges = std::array::from_fn(|n| [self.values.blur_min[n], self.values.blur_max[n]]);
         self.surface
@@ -281,6 +293,57 @@ mod tests {
             .filter(|p| p[0] > 10 || p[1] > 10 || p[2] > 10)
             .count();
         assert!(lit > 64 * 36 / 2, "only {lit} pixels lit");
+    }
+
+    /// The centre pixel after `frames` frames of a 440 Hz tone, 30 frames per second.
+    fn fft_pixel(engine: &mut Engine, attack: f64, amplitude: f32, frames: usize) -> [u8; 3] {
+        let preset = format!(
+            "[preset00]\nFFTAttack={attack}\nFFTDecay=0.7\n\
+             comp_1=`shader_body {{ ret = float3(get_fft_hz(440.0), get_fft_hz(4000.0), get_fft(0.0)); }}\n"
+        );
+        let id = engine.load_preset(&preset).unwrap();
+        engine.switch_to(id, Transition::Cut).unwrap();
+        let mut rgba = vec![0u8; 64 * 36 * 4];
+        for frame in 0..frames {
+            let samples: Vec<f32> = (frame * 1470..(frame + 1) * 1470)
+                .flat_map(|i| {
+                    let v = amplitude * (std::f32::consts::TAU * 440.0 * i as f32 / 44_100.0).sin();
+                    [v, v]
+                })
+                .collect();
+            engine.push_pcm(&samples, 2, 44_100);
+            engine
+                .render_into(frame as f64 / 30.0, &mut rgba, 64 * 4)
+                .unwrap();
+        }
+        let at = (18 * 64 + 32) * 4;
+        [rgba[at], rgba[at + 1], rgba[at + 2]]
+    }
+
+    #[test]
+    fn get_fft_and_get_fft_hz_follow_the_music_on_the_gpu() {
+        let Some(mut engine) = gpu_engine() else {
+            return;
+        };
+        let [at_440, at_4k, _] = fft_pixel(&mut engine, 0.5, 0.5, 30);
+        assert!(at_440 > 120 && at_4k < 20, "440 Hz {at_440}, 4 kHz {at_4k}");
+        let Some(mut quiet) = gpu_engine() else {
+            return;
+        };
+        assert_eq!(fft_pixel(&mut quiet, 0.5, 0.0, 30), [0, 0, 0]);
+    }
+
+    #[test]
+    fn fft_attack_from_the_preset_slows_the_rise_on_the_gpu() {
+        let (Some(mut fast), Some(mut slow)) = (gpu_engine(), gpu_engine()) else {
+            return;
+        };
+        let quick = fft_pixel(&mut fast, 0.0, 0.5, 2)[0];
+        let lagging = fft_pixel(&mut slow, 0.95, 0.5, 2)[0];
+        assert!(
+            quick > lagging + 40,
+            "attack 0 {quick}, attack 0.95 {lagging}"
+        );
     }
 
     #[test]
