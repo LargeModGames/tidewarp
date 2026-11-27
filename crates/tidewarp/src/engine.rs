@@ -1,5 +1,6 @@
 //! The public engine: loads presets, takes audio and renders frames into a host buffer.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::audio::{Audio, WINDOW};
@@ -12,7 +13,7 @@ use crate::decor::{borders, motion_vectors};
 use crate::draw::{DrawList, Prim};
 use crate::equations::{CodeError, Inputs, PresetCode, STEP_FUEL, Shared};
 use crate::preset::{CUSTOM_SLOTS, Join, ParseError, Preset};
-use crate::textures;
+use crate::textures::{self, Stored, TextureImage};
 use crate::vars::{FrameParams, Settings, V};
 use crate::warp::{Mesh, WarpClock};
 use crate::waves::{WaveInput, draw_builtin};
@@ -366,6 +367,8 @@ pub struct Engine {
     flash: FlashLimiter,
     /// What [`Engine::set_texture_names`] offered, normalized.
     texture_names: Vec<String>,
+    /// What [`Engine::add_texture`] added, by lowercase name.
+    textures: HashMap<String, Stored>,
     #[cfg(feature = "gpu")]
     gpu: Option<Gpu>,
 }
@@ -414,6 +417,7 @@ impl Engine {
             fade_colors: Vec::new(),
             flash: FlashLimiter::default(),
             texture_names: Vec::new(),
+            textures: HashMap::new(),
             #[cfg(feature = "gpu")]
             gpu: None,
         }
@@ -519,10 +523,46 @@ impl Engine {
             .picks
             .iter()
             .filter_map(|(_, name)| name.clone())
+            .filter(|name| !self.textures.contains_key(name))
             .collect();
         names.sort();
         names.dedup();
         names
+    }
+
+    /// Adds a texture by name, compared without case, replacing one of the same name. Presets
+    /// switched to after this sample it; running presets keep the textures they started with.
+    /// A GPU engine uploads it once and keeps no copy in memory.
+    pub fn add_texture(&mut self, name: &str, image: TextureImage) -> Result<(), Error> {
+        image.check()?;
+        let stored = Stored {
+            #[cfg(feature = "gpu")]
+            gpu: match self.gpu.as_ref() {
+                Some(gpu) if image.width.max(image.height) > gpu.max_side() => {
+                    return Err(Error::Texture(format!(
+                        "a {}x{} texture is larger than the GPU's limit of {}",
+                        image.width,
+                        image.height,
+                        gpu.max_side()
+                    )));
+                }
+                Some(gpu) => {
+                    let view = gpu
+                        .upload(image.width, image.height, &image.rgba)
+                        .map_err(|e| Error::Gpu(e.0))?;
+                    Some((view, [image.width, image.height]))
+                }
+                None => None,
+            },
+        };
+        self.textures.insert(name.to_ascii_lowercase(), stored);
+        Ok(())
+    }
+
+    /// Frees a texture added by [`Engine::add_texture`]; false when there was none of that name.
+    /// A running preset that samples it keeps its copy until it stops.
+    pub fn remove_texture(&mut self, name: &str) -> bool {
+        self.textures.remove(&name.to_ascii_lowercase()).is_some()
     }
 
     fn slot(&mut self, id: PresetId) -> Option<&mut Slot> {
@@ -573,6 +613,15 @@ impl Engine {
         let mut instance = Instance::new(id, template, &self.config, self.on_gpu());
         #[cfg(feature = "gpu")]
         if let Some(gpu) = self.gpu.as_ref() {
+            let user = instance
+                .template
+                .picks
+                .iter()
+                .filter_map(|(sampler, name)| {
+                    let copy = self.textures.get(name.as_ref()?)?.gpu.clone()?;
+                    Some((sampler.clone(), copy))
+                })
+                .collect();
             let run = GpuRun::new(
                 gpu,
                 self.config.width,
@@ -580,6 +629,7 @@ impl Engine {
                 instance.template.shaders.clone(),
                 self.preset_seed(id),
                 &instance.template.settings,
+                user,
             )?;
             instance.gpu = Some(run);
         }

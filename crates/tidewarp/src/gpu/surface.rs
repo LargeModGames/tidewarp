@@ -1,5 +1,6 @@
 //! The textures and pipelines of one running preset, and the passes of a step and a frame.
 
+use std::collections::HashMap;
 use std::sync::mpsc;
 
 use super::draw::{self, Batch, DrawVertex};
@@ -46,6 +47,8 @@ pub(crate) struct Surface {
     steps: u64,
     /// The `get_fft` levels, only when a shader samples them.
     spectrum: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// Disk textures by sampler name; the others sample grey.
+    user: HashMap<String, wgpu::TextureView>,
 }
 
 impl Surface {
@@ -99,6 +102,7 @@ impl Surface {
                 batches: Vec::new(),
                 steps: 0,
                 spectrum: spectrum.then(|| spectrum_texture(&gpu.device)),
+                user: HashMap::new(),
             };
             surface.bind(gpu);
             surface
@@ -129,6 +133,16 @@ impl Surface {
         let from = &old.targets.canvases[old.current];
         let [a, b] = &self.targets.canvases;
         gpu.scoped(|| copy(gpu, &[(from, a), (from, b)]))
+    }
+
+    /// Binds disk textures by sampler name in place of the grey stand-in.
+    pub(crate) fn set_user_textures(
+        &mut self,
+        gpu: &Gpu,
+        user: HashMap<String, wgpu::TextureView>,
+    ) -> Result<(), GpuError> {
+        self.user = user;
+        gpu.scoped(|| self.bind(gpu))
     }
 
     /// True when a shader samples the `get_fft` levels.
@@ -275,8 +289,10 @@ impl Surface {
     fn bind(&mut self, gpu: &Gpu) {
         let t = &self.targets;
         let spectrum = self.spectrum.as_ref().map(|(_, view)| view);
-        self.warp.bind(gpu, &t.canvases, &t.blurs, spectrum);
-        self.comp.bind(gpu, &t.canvases, &t.blurs, spectrum);
+        self.warp
+            .bind(gpu, &t.canvases, &t.blurs, spectrum, &self.user);
+        self.comp
+            .bind(gpu, &t.canvases, &t.blurs, spectrum, &self.user);
         self.draw_groups = t
             .canvases
             .iter()
@@ -477,6 +493,7 @@ impl Stage {
         canvases: &[wgpu::TextureView; 2],
         blurs: &[BlurLevel],
         spectrum: Option<&wgpu::TextureView>,
+        user: &HashMap<String, wgpu::TextureView>,
     ) {
         self.groups = canvases
             .iter()
@@ -494,7 +511,8 @@ impl Stage {
                         Source::Blur(n) => &blurs[usize::from(*n) - 1].view,
                         Source::Noise(noise) => &gpu.noise[*noise as usize],
                         Source::Spectrum => spectrum.unwrap_or(&gpu.grey[0]),
-                        Source::User(_) => &gpu.grey[usize::from(t.dims == 3)],
+                        Source::User(name) if t.dims == 2 => user.get(name).unwrap_or(&gpu.grey[0]),
+                        Source::User(_) => &gpu.grey[1],
                     };
                     entries.push(wgpu::BindGroupEntry {
                         binding: t.texture_binding,

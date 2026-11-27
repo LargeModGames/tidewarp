@@ -251,3 +251,161 @@ fn the_built_in_sampler_names_are_the_ones_the_shader_translator_knows() {
     );
     assert!(sampled(&[&shader]).is_empty());
 }
+
+fn solid(width: u32, height: u32, color: [u8; 3]) -> TextureImage {
+    let pixel = [color[0], color[1], color[2], 255];
+    TextureImage::new(width, height, pixel.repeat((width * height) as usize)).unwrap()
+}
+
+#[test]
+fn added_textures_leave_textures_needed_and_removed_ones_come_back() {
+    let mut engine = cpu_engine();
+    let id = engine.load_preset(TEXTURED).unwrap();
+    engine.add_texture("WORMS", solid(2, 2, [1, 2, 3])).unwrap();
+    assert_eq!(engine.textures_needed(id), strings(&["clouds"]));
+    assert!(engine.remove_texture("worms"));
+    assert!(!engine.remove_texture("worms"));
+    assert_eq!(engine.textures_needed(id), strings(&["clouds", "worms"]));
+}
+
+#[test]
+fn add_texture_refuses_an_image_whose_size_no_longer_matches_its_bytes() {
+    let mut image = solid(2, 2, [0; 3]);
+    image.width = 3;
+    assert!(matches!(
+        cpu_engine().add_texture("clouds", image),
+        Err(Error::Texture(_))
+    ));
+}
+
+/// The centre pixel after a few frames of a preset that declares `sampler_clouds` and
+/// `texsize_clouds` and runs `comp`.
+#[cfg(feature = "gpu")]
+fn centre(engine: &mut crate::Engine, comp: &str) -> [u8; 3] {
+    let id = engine
+        .load_preset(&format!(
+            "[preset00]\ncomp_1=`sampler sampler_clouds; float4 texsize_clouds; shader_body {{ {comp} }}\n"
+        ))
+        .unwrap();
+    switch_and_render(engine, id)
+}
+
+#[cfg(feature = "gpu")]
+fn switch_and_render(engine: &mut crate::Engine, id: crate::PresetId) -> [u8; 3] {
+    engine.switch_to(id, crate::Transition::Cut).unwrap();
+    render(engine)
+}
+
+#[cfg(feature = "gpu")]
+fn render(engine: &mut crate::Engine) -> [u8; 3] {
+    let mut rgba = vec![0u8; 16 * 16 * 4];
+    for frame in 0..3 {
+        engine
+            .render_into(f64::from(frame) / 30.0, &mut rgba, 16 * 4)
+            .unwrap();
+    }
+    let at = (8 * 16 + 8) * 4;
+    [rgba[at], rgba[at + 1], rgba[at + 2]]
+}
+
+#[cfg(feature = "gpu")]
+fn near(pixel: [u8; 3], expected: [u8; 3]) -> bool {
+    pixel.iter().zip(expected).all(|(p, e)| p.abs_diff(e) <= 2)
+}
+
+#[cfg(feature = "gpu")]
+const CLOUDS: &str = "ret = tex2D(sampler_clouds, uv).xyz;";
+
+#[cfg(feature = "gpu")]
+#[test]
+fn an_added_texture_is_sampled_by_name_and_a_missing_one_is_grey() {
+    let Some(mut engine) = gpu_engine() else {
+        return;
+    };
+    let grey = centre(&mut engine, CLOUDS);
+    assert!(near(grey, [128; 3]), "{grey:?}");
+    engine
+        .add_texture("Clouds", solid(4, 4, [255, 0, 0]))
+        .unwrap();
+    let red = centre(&mut engine, CLOUDS);
+    assert!(near(red, [255, 0, 0]), "{red:?}");
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn texsize_reports_the_size_of_the_bound_texture() {
+    let Some(mut engine) = gpu_engine() else {
+        return;
+    };
+    engine
+        .add_texture("clouds", solid(200, 100, [0; 3]))
+        .unwrap();
+    let comp = "ret = float3(texsize_clouds.x, texsize_clouds.y, texsize_clouds.z * 10200) / 255 \
+                + tex2D(sampler_clouds, uv).xyz;";
+    let pixel = centre(&mut engine, comp);
+    assert!(near(pixel, [200, 100, 51]), "{pixel:?}");
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn a_random_sampler_renders_the_offered_texture_that_textures_needed_named() {
+    let Some(mut engine) = gpu_engine() else {
+        return;
+    };
+    engine.set_texture_names(strings(&["blue", "green"]));
+    let id = engine
+        .load_preset("[preset00]\ncomp_1=`sampler sampler_rand00; shader_body { ret = tex2D(sampler_rand00, uv).xyz; }\n")
+        .unwrap();
+    let needed = engine.textures_needed(id);
+    assert!(needed == ["blue"] || needed == ["green"], "{needed:?}");
+    engine
+        .add_texture("blue", solid(2, 2, [0, 0, 255]))
+        .unwrap();
+    engine
+        .add_texture("green", solid(2, 2, [0, 255, 0]))
+        .unwrap();
+    let expected = if needed == ["blue"] {
+        [0, 0, 255]
+    } else {
+        [0, 255, 0]
+    };
+    let pixel = switch_and_render(&mut engine, id);
+    assert!(near(pixel, expected), "{pixel:?} for {needed:?}");
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn a_running_preset_keeps_a_removed_texture_and_the_next_one_samples_grey() {
+    let Some(mut engine) = gpu_engine() else {
+        return;
+    };
+    engine
+        .add_texture("clouds", solid(4, 4, [255, 0, 0]))
+        .unwrap();
+    assert!(near(centre(&mut engine, CLOUDS), [255, 0, 0]));
+    assert!(engine.remove_texture("clouds"));
+    let kept = render(&mut engine);
+    assert!(near(kept, [255, 0, 0]), "{kept:?}");
+    let grey = centre(&mut engine, CLOUDS);
+    assert!(near(grey, [128; 3]), "{grey:?}");
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn a_texture_sampled_in_3d_keeps_the_grey_stand_in() {
+    let Some(mut engine) = gpu_engine() else {
+        return;
+    };
+    let id = engine
+        .load_preset(
+            "[preset00]\ncomp_1=`sampler sampler_clouds; \
+             shader_body { ret = tex3D(sampler_clouds, float3(uv, 0.5)).xyz; }\n",
+        )
+        .unwrap();
+    assert!(engine.textures_needed(id).is_empty());
+    engine
+        .add_texture("clouds", solid(4, 4, [255, 0, 0]))
+        .unwrap();
+    let pixel = switch_and_render(&mut engine, id);
+    assert!(near(pixel, [128; 3]), "{pixel:?}");
+}

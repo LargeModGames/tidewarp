@@ -133,9 +133,10 @@ impl Gpu {
         let noise = noise::generate(seed)
             .iter()
             .zip(noise::SPECS)
-            .map(|(texels, spec)| texture_with(&device, &queue, spec.side, spec.dims, texels))
+            .map(|(texels, spec)| texture_with(&device, &queue, [spec.side; 2], spec.dims, texels))
             .collect();
-        let grey = [2, 3].map(|dims| texture_with(&device, &queue, 1, dims, &[128, 128, 128, 255]));
+        let grey =
+            [2, 3].map(|dims| texture_with(&device, &queue, [1, 1], dims, &[128, 128, 128, 255]));
 
         let grid_shader = shader(&device, "grid", include_str!("grid.wgsl"));
         let draw_layout = layout(
@@ -254,6 +255,16 @@ impl Gpu {
         }
     }
 
+    /// Uploads a disk texture, RGBA8 sampled as stored, like the canvases.
+    pub(crate) fn upload(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<wgpu::TextureView, GpuError> {
+        self.scoped(|| texture_with(&self.device, &self.queue, [width, height], 2, rgba))
+    }
+
     fn sampler(&self, filter: bool, wrap: bool) -> &wgpu::Sampler {
         &self.samplers[usize::from(filter) * 2 + usize::from(wrap)]
     }
@@ -287,18 +298,18 @@ fn sampler(device: &wgpu::Device, filter: bool, wrap: bool) -> wgpu::Sampler {
     })
 }
 
-/// A square texture (a cube when `dims` is 3) filled with RGBA8 texels.
+/// A texture filled with RGBA8 texels; with `dims` 3, as deep as it is wide.
 fn texture_with(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    side: u32,
+    [width, height]: [u32; 2],
     dims: u8,
     texels: &[u8],
 ) -> wgpu::TextureView {
-    let depth = if dims == 3 { side } else { 1 };
+    let depth = if dims == 3 { width } else { 1 };
     let size = wgpu::Extent3d {
-        width: side,
-        height: side,
+        width,
+        height,
         depth_or_array_layers: depth,
     };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -320,8 +331,8 @@ fn texture_with(
         texels,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(side * 4),
-            rows_per_image: Some(side),
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
         },
         size,
     );

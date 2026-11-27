@@ -1,6 +1,8 @@
 //! A running preset on the GPU: its translated shaders, its per-frame shader values
 //! and its [`Surface`].
 
+use std::collections::HashMap;
+
 use wgslift::SamplerDim;
 use wgslift::reflection::UniformBuffer;
 
@@ -137,6 +139,8 @@ pub(crate) struct GpuRun {
     /// Steps since the preset started; shader `time` counts from the start of the preset.
     steps: u64,
     size: [u32; 2],
+    /// Width and height of the bound disk textures by sampler name, for `texsize_<name>`.
+    user_sizes: HashMap<String, [f32; 2]>,
 }
 
 impl GpuRun {
@@ -147,9 +151,10 @@ impl GpuRun {
         shaders: Shaders,
         seed: u64,
         settings: &Settings,
+        user: HashMap<String, (wgpu::TextureView, [u32; 2])>,
     ) -> Result<GpuRun, Error> {
         let program = |s: &Option<Shader>| s.as_ref().map(|s| s.program.clone());
-        let surface = Surface::new(
+        let mut surface = Surface::new(
             gpu,
             width,
             height,
@@ -157,7 +162,18 @@ impl GpuRun {
             program(&shaders.comp),
         )
         .map_err(|e| Error::Gpu(e.0))?;
+        let user_sizes = user
+            .iter()
+            .map(|(name, (_, [w, h]))| (name.clone(), [*w as f32, *h as f32]))
+            .collect();
+        if !user.is_empty() {
+            let views = user.into_iter().map(|(name, (view, _))| (name, view));
+            surface
+                .set_user_textures(gpu, views.collect())
+                .map_err(|e| Error::Gpu(e.0))?;
+        }
         Ok(GpuRun {
+            user_sizes,
             fft: surface
                 .samples_spectrum()
                 .then(|| FftSmoothing::new(settings.fft_attack, settings.fft_decay)),
@@ -196,7 +212,7 @@ impl GpuRun {
                 "blur1" => [w / 2.0, h / 2.0],
                 "blur2" => [w / 4.0, h / 4.0],
                 "blur3" => [w / 8.0, h / 8.0],
-                _ => [1.0, 1.0],
+                _ => self.user_sizes.get(name).copied().unwrap_or([1.0, 1.0]),
             }
         };
         for (shader, bytes) in [

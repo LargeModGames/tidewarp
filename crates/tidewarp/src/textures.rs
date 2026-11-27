@@ -200,6 +200,12 @@ pub(crate) fn pick(
     picks
 }
 
+/// A texture the host added; on a GPU engine, its uploaded copy and size.
+pub(crate) struct Stored {
+    #[cfg(feature = "gpu")]
+    pub(crate) gpu: Option<(wgpu::TextureView, [u32; 2])>,
+}
+
 /// Lowercase, sorted names without repeats.
 pub(crate) fn normalize(names: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut names: Vec<String> = names.into_iter().map(|n| n.to_ascii_lowercase()).collect();
