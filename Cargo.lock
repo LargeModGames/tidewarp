@@ -1150,7 +1150,8 @@ dependencies = [
 [[package]]
 name = "wgslift"
 version = "0.1.0"
-source = "git+https://github.com/LargeModGames/wgslift#608454a40868ca8b3b725f8673d6ed5dd722d08c"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c7b016185cd4e57ab8d8053242444df0d47f8eb3271a49c3fbbd0fdc1b4a500"
 dependencies = [
  "wgslift-syntax",
 ]
@@ -1158,7 +1159,8 @@ dependencies = [
 [[package]]
 name = "wgslift-syntax"
 version = "0.1.0"
-source = "git+https://github.com/LargeModGames/wgslift#608454a40868ca8b3b725f8673d6ed5dd722d08c"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e5f885f7e7970122a6714448e45dbb5b059d80ce5cdce664ed2ca024ada851f"
 
 [[package]]
 name = "winapi-util"
