@@ -524,7 +524,7 @@ impl Engine {
                 self.config.width,
                 self.config.height,
                 instance.template.shaders.clone(),
-                self.config.seed ^ id.slot as u64,
+                self.config.seed ^ id.slot as u64 ^ id.generation.rotate_left(32),
             )?;
             instance.gpu = Some(run);
         }
