@@ -101,6 +101,13 @@ fn the_same_seed_picks_the_same_names() {
     assert_eq!(pick(&samplers, &offered, 9), pick(&samplers, &offered, 9));
 }
 
+#[test]
+fn seeds_that_differ_in_the_lowest_bit_pick_differently() {
+    let offered: Vec<String> = (0..50).map(|i| format!("t{i}")).collect();
+    let samplers = strings(&["rand00", "rand01"]);
+    assert_ne!(pick(&samplers, &offered, 8), pick(&samplers, &offered, 9));
+}
+
 #[cfg(feature = "textures")]
 fn encoded(format: image::ImageFormat, width: u32, height: u32) -> Vec<u8> {
     let image = image::RgbaImage::from_fn(width, height, |x, y| {

@@ -175,7 +175,8 @@ pub(crate) fn pick(
     offered: &[String],
     seed: u64,
 ) -> Vec<(String, Option<String>)> {
-    let mut rng = Rng::new(seed);
+    // The generator ignores the lowest seed bit, where the preset slot is, so mix it in.
+    let mut rng = Rng::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29));
     let mut order: Vec<&String> = samplers.iter().collect();
     order.sort();
     let mut chosen: Vec<&String> = Vec::new();
