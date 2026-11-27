@@ -2,8 +2,6 @@
 
 use std::sync::mpsc;
 
-use wgpu::util::DeviceExt;
-
 use super::draw::{self, Batch, DrawVertex};
 use super::{DRAW_STRIDE, GRID_STRIDE, Gpu, GpuError, Program, ProgramTexture, Source};
 use crate::canvas::Rgb;
@@ -73,57 +71,56 @@ impl Surface {
             }
         }
 
-        let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        check_size(gpu, width, height)?;
         let (warp_builtin, comp_builtin) = (warp.is_none(), comp.is_none());
-        let warp = Stage::new(gpu, warp.unwrap_or_else(builtin_warp), warp_builtin);
-        let comp = Stage::new(gpu, comp.unwrap_or_else(builtin_comp), comp_builtin);
-        let mut surface = Surface {
-            targets: Targets::new(gpu, width, height),
-            current: 0,
-            warp,
-            comp,
-            warp_grid: Grid::new(&gpu.device, 1, 1),
-            comp_grid: Grid::new(&gpu.device, COMP_CELLS.0, COMP_CELLS.1),
-            blur_levels,
-            blur_uniforms: (0..BLUR_LEVELS * 2)
-                .map(|_| uniform_buffer(&gpu.device, BLUR_UNIFORM_BYTES))
-                .collect(),
-            blur_groups: Vec::new(),
-            draw_buffer: vertex_buffer(&gpu.device, 64 * DRAW_STRIDE),
-            draw_groups: Vec::new(),
-            draw_vertices: Vec::new(),
-            batches: Vec::new(),
-            steps: 0,
-        };
-        surface.bind(gpu);
-        match pollster::block_on(scope.pop()) {
-            Some(e) => Err(GpuError(e.to_string())),
-            None => Ok(surface),
-        }
+        gpu.scoped(|| {
+            let warp = Stage::new(gpu, warp.unwrap_or_else(builtin_warp), warp_builtin);
+            let comp = Stage::new(gpu, comp.unwrap_or_else(builtin_comp), comp_builtin);
+            let mut surface = Surface {
+                targets: Targets::new(gpu, width, height),
+                current: 0,
+                warp,
+                comp,
+                warp_grid: Grid::new(gpu, 1, 1),
+                comp_grid: Grid::new(gpu, COMP_CELLS.0, COMP_CELLS.1),
+                blur_levels,
+                blur_uniforms: (0..BLUR_LEVELS * 2)
+                    .map(|_| uniform_buffer(&gpu.device, BLUR_UNIFORM_BYTES))
+                    .collect(),
+                blur_groups: Vec::new(),
+                draw_buffer: vertex_buffer(&gpu.device, 64 * DRAW_STRIDE),
+                draw_groups: Vec::new(),
+                draw_vertices: Vec::new(),
+                batches: Vec::new(),
+                steps: 0,
+            };
+            surface.bind(gpu);
+            surface
+        })
     }
 
-    /// Keeps the image, stretched to the new size.
-    pub(crate) fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) {
-        let targets = Targets::new(gpu, width, height);
-        let identity: [f32; 8] = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0];
-        let uniform = gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents: bytemuck::cast_slice(&identity),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        for (old, new) in self.targets.canvases.iter().zip(&targets.canvases) {
-            let group = blur_group(gpu, &uniform, old);
-            let mut pass = render_pass(&mut encoder, new, true);
-            pass.set_pipeline(&gpu.blur_pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        gpu.queue.submit([encoder.finish()]);
+    /// Keeps the image, stretched to the new size. On an error the old size stays.
+    pub(crate) fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) -> Result<(), GpuError> {
+        check_size(gpu, width, height)?;
+        let targets = gpu.scoped(|| {
+            let targets = Targets::new(gpu, width, height);
+            let identity: [f32; 8] = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0];
+            let uniform = uniform_buffer(&gpu.device, BLUR_UNIFORM_BYTES);
+            gpu.queue
+                .write_buffer(&uniform, 0, bytemuck::cast_slice(&identity));
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            for (old, new) in self.targets.canvases.iter().zip(&targets.canvases) {
+                let group = blur_group(gpu, &uniform, old);
+                let mut pass = render_pass(&mut encoder, new, true);
+                pass.set_pipeline(&gpu.blur_pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            gpu.queue.submit([encoder.finish()]);
+            targets
+        })?;
         self.targets = targets;
-        self.bind(gpu);
+        gpu.scoped(|| self.bind(gpu))
     }
 
     /// One simulation step: the warp pass from the previous canvas into the next one, then the draw list
@@ -142,7 +139,7 @@ impl Surface {
         self.steps += 1;
         let (cols, rows) = mesh.cells();
         if self.warp_grid.cells != (cols, rows) {
-            self.warp_grid = Grid::new(&gpu.device, cols, rows);
+            self.warp_grid = Grid::new(gpu, cols, rows);
         }
         self.warp_grid.write(&gpu.queue, time, |col, row| {
             (mesh.position(col, row), mesh.source(col, row))
@@ -232,6 +229,9 @@ impl Surface {
         out.clear();
         let (w, h) = (t.width as usize, t.height as usize);
         if !read_back(gpu, &t.readback, w, h, t.row_bytes as usize, out) {
+            gpu.record(GpuError(
+                "cannot read the frame back from the GPU".to_string(),
+            ));
             out.clear();
             out.resize(w * h, [0.0; 3]);
         }
@@ -499,7 +499,7 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(device: &wgpu::Device, cols: usize, rows: usize) -> Grid {
+    fn new(gpu: &Gpu, cols: usize, rows: usize) -> Grid {
         let at = |col: usize, row: usize| (row * (cols + 1) + col) as u32;
         let mut indices = Vec::with_capacity(cols * rows * 6);
         for row in 0..rows {
@@ -509,14 +509,19 @@ impl Grid {
                 indices.extend([a, b, d, a, d, c]);
             }
         }
+        // create_buffer_init panics on a lost device; an empty buffer and a write do not.
+        let index_buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (indices.len() * 4) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue
+            .write_buffer(&index_buffer, 0, bytemuck::cast_slice(&indices));
         Grid {
             cells: (cols, rows),
-            vertices: vertex_buffer(device, ((cols + 1) * (rows + 1)) as u64 * GRID_STRIDE),
-            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents: bytemuck::cast_slice(&indices),
-                usage: wgpu::BufferUsages::INDEX,
-            }),
+            vertices: vertex_buffer(&gpu.device, ((cols + 1) * (rows + 1)) as u64 * GRID_STRIDE),
+            indices: index_buffer,
             index_count: indices.len() as u32,
             data: Vec::new(),
         }
@@ -557,6 +562,16 @@ impl Grid {
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..self.index_count, 0, 0..1);
     }
+}
+
+fn check_size(gpu: &Gpu, width: u32, height: u32) -> Result<(), GpuError> {
+    let side = gpu.max_side();
+    if width.max(height) > side {
+        return Err(GpuError(format!(
+            "{width}x{height} is larger than the GPU limit of {side} per side"
+        )));
+    }
+    Ok(())
 }
 
 fn grid_position(cells: (usize, usize), col: usize, row: usize) -> [f64; 2] {

@@ -466,7 +466,7 @@ fn resize_keeps_the_image() {
     let mut surface = Surface::new(gpu, 40, 20, None, None).unwrap();
     let mesh = Mesh::new(4, 4);
     surface.step(gpu, &mesh, &params, &list, &[], NO_BLUR);
-    surface.resize(gpu, 20, 10);
+    surface.resize(gpu, 20, 10).unwrap();
     let out = composited(gpu, &mut surface, &params, &[]);
     assert_eq!(out.len(), 200);
     assert_eq!(out[5 * 20 + 3], [1.0; 3]);
@@ -506,6 +506,41 @@ fn broken_programs_are_errors_not_panics() {
         vec![texture(0, Source::Blur(4), true, true, 2)],
     );
     assert!(Surface::new(gpu, 8, 8, Some(blur4), None).is_err());
+}
+
+#[test]
+fn resizing_past_the_device_limit_keeps_the_old_size() {
+    let Some(gpu) = gpu() else { return };
+    let side = gpu.device.limits().max_texture_dimension_2d;
+    let params = params("fDecay=1\n");
+    let mut surface = Surface::new(gpu, 8, 4, None, None).unwrap();
+    let error = surface.resize(gpu, side + 1, 4).unwrap_err();
+    assert!(error.0.contains("limit"), "{error}");
+    assert!(Surface::new(gpu, side + 1, 4, None, None).is_err());
+    assert_eq!(composited(gpu, &mut surface, &params, &[]).len(), 32);
+    assert_eq!(gpu.check(), Ok(()));
+}
+
+#[test]
+fn an_error_outside_an_error_scope_does_not_panic() {
+    let Ok(gpu) = Gpu::new(7) else { return };
+    let side = gpu.device.limits().max_texture_dimension_2d;
+    let _ = super::super::target(&gpu.device, side + 1, 1, false);
+    assert!(gpu.check().is_err());
+    assert!(Surface::new(&gpu, 8, 4, None, None).is_err());
+}
+
+#[test]
+fn a_lost_device_fails_the_next_surface() {
+    let Ok(gpu) = Gpu::new(7) else { return };
+    let params = params("fDecay=1\n");
+    let mut surface = Surface::new(&gpu, 8, 4, None, None).unwrap();
+    gpu.device.destroy();
+    composited(&gpu, &mut surface, &params, &[]);
+    let error = gpu.check().unwrap_err();
+    assert!(error.0.contains("lost"), "{error}");
+    assert!(Surface::new(&gpu, 8, 4, None, None).is_err());
+    assert!(surface.resize(&gpu, 16, 8).is_err());
 }
 
 #[test]

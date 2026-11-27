@@ -7,6 +7,7 @@ mod noise;
 mod surface;
 
 use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub(crate) use surface::Surface;
 
@@ -99,6 +100,8 @@ pub(crate) struct Gpu {
     draw_pipelines: [wgpu::RenderPipeline; 3],
     blur_layout: wgpu::BindGroupLayout,
     blur_pipeline: wgpu::RenderPipeline,
+    /// The first error outside an error scope, or why the device was lost; then the device is unusable.
+    fault: Arc<Mutex<Option<String>>>,
 }
 
 impl Gpu {
@@ -115,6 +118,13 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| GpuError(format!("cannot open the GPU device: {e}")))?;
+        let fault = Arc::new(Mutex::new(None));
+        let sink = Arc::clone(&fault);
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| record(&sink, e.to_string())));
+        let sink = Arc::clone(&fault);
+        device.set_device_lost_callback(move |_, message| {
+            record(&sink, format!("the GPU device was lost: {message}"));
+        });
 
         let samplers = [(false, false), (false, true), (true, false), (true, true)]
             .map(|(filter, wrap)| sampler(&device, filter, wrap));
@@ -175,7 +185,7 @@ impl Gpu {
             wgpu::ColorWrites::ALL,
         );
 
-        Ok(Gpu {
+        let gpu = Gpu {
             adapter: adapter.get_info().name,
             device,
             queue,
@@ -187,7 +197,10 @@ impl Gpu {
             draw_pipelines,
             blur_layout,
             blur_pipeline,
-        })
+            fault,
+        };
+        gpu.check()?;
+        Ok(gpu)
     }
 
     /// The name of the adapter the device runs on.
@@ -195,9 +208,55 @@ impl Gpu {
         &self.adapter
     }
 
+    /// The largest canvas side the device can hold.
+    pub(crate) fn max_side(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    /// The error that made the device unusable, if any.
+    pub(crate) fn check(&self) -> Result<(), GpuError> {
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        let fault = self.fault.lock().unwrap_or_else(PoisonError::into_inner);
+        fault.as_ref().map_or(Ok(()), |e| Err(GpuError(e.clone())))
+    }
+
+    /// Marks the device unusable, keeping the first reason.
+    pub(crate) fn record(&self, error: GpuError) {
+        record(&self.fault, error.0);
+    }
+
+    /// Runs `f` under Validation, OutOfMemory and Internal error scopes and returns the first error.
+    fn scoped<T>(&self, f: impl FnOnce() -> T) -> Result<T, GpuError> {
+        self.check()?;
+        let scopes = [
+            wgpu::ErrorFilter::Validation,
+            wgpu::ErrorFilter::OutOfMemory,
+            wgpu::ErrorFilter::Internal,
+        ]
+        .map(|filter| self.device.push_error_scope(filter));
+        let value = f();
+        let mut first = None;
+        for scope in scopes.into_iter().rev() {
+            if let Some(e) = pollster::block_on(scope.pop()) {
+                first.get_or_insert(e);
+            }
+        }
+        match first {
+            Some(e) => Err(GpuError(e.to_string())),
+            None => self.check().map(|()| value),
+        }
+    }
+
     fn sampler(&self, filter: bool, wrap: bool) -> &wgpu::Sampler {
         &self.samplers[usize::from(filter) * 2 + usize::from(wrap)]
     }
+}
+
+fn record(fault: &Mutex<Option<String>>, message: String) {
+    fault
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert(message);
 }
 
 fn sampler(device: &wgpu::Device, filter: bool, wrap: bool) -> wgpu::Sampler {

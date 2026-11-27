@@ -145,9 +145,12 @@ impl GpuRun {
         })
     }
 
+    /// A failed resize keeps the old size and marks the device unusable.
     pub(crate) fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) {
-        self.surface.resize(gpu, width, height);
-        self.size = [width, height];
+        match self.surface.resize(gpu, width, height) {
+            Ok(()) => self.size = [width, height],
+            Err(e) => gpu.record(e),
+        }
     }
 
     /// One simulation step: the shader values, then warp, draw list and blur.
