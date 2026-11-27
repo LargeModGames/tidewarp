@@ -8,6 +8,12 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ### Added
 
+- `TextureFolder` (feature `textures`): finds the JPEG, PNG and TGA files under some
+  folders by file stem and adds the textures a preset needs with `add_needed`.
+- The `preset_sweep` example plays every preset under some folders and reports load
+  errors, panics, render errors, black or frozen images and slow frames, as a CSV and
+  grouped by message.
+
 - The `tidewarp-term` crate, released as 0.2.1 with the workspace version: a Kitty
   encoder and a Sixel encoder with a median-cut palette per frame and tall pixels
   through the aspect ratio, and `fit` for the render size of a cell area.

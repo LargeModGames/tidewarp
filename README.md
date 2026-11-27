@@ -87,7 +87,7 @@ ends cannot hang the GPU. When the GPU device is lost or a GPU operation fails,
 ### Disk textures
 
 Many MilkDrop 2 shaders sample images by name, such as `sampler_clouds` or
-`sampler_worms`. tidewarp reads no files, so you supply them:
+`sampler_worms`. The engine reads no files, so you supply them:
 
 1. Offer the names you have with `Engine::set_texture_names`, for example the file stems
    of a texture folder. `sampler_rand00` to `sampler_rand15` pick from these names, and
@@ -119,6 +119,23 @@ tidewarp = { version = "0.2", features = ["gpu", "textures"] }
 
 With your own decoder, pass RGBA8 pixels to `TextureImage::new`. Images larger than
 4096 pixels on a side are refused.
+
+With the `textures` feature, `TextureFolder` does the file part: it finds the images
+under some folders by file stem (folders whose name starts with `_` are skipped) and
+decodes the ones a preset needs.
+
+```rust
+use tidewarp::TextureFolder;
+
+let textures = TextureFolder::scan(["path/to/presets", "path/to/textures"]);
+engine.set_texture_names(textures.names());
+let id = engine.load_preset(&text)?;
+let added = textures.add_needed(&mut engine, id);
+engine.switch_to(id, Transition::Blend(3.0))?;
+for name in &added {
+    engine.remove_texture(name); // the running preset keeps its copy
+}
+```
 
 ### In a terminal
 
