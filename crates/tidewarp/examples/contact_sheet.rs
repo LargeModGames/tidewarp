@@ -11,7 +11,9 @@
 //! render the same presets with the same sound for a side-by-side comparison.
 //! `--music` plays a 16-bit PCM WAV file instead of the test music. `--times` gives
 //! each preset one row with a frame at each of the times in seconds (cells are then
-//! written as `NN_JJ.png`).
+//! written as `NN_JJ.png`). `--stats` prints, for each preset, how much the image
+//! moves and how strongly its brightness and motion follow the bass, and writes
+//! the levels of every step to a CSV file.
 
 use std::path::{Path, PathBuf};
 
@@ -33,6 +35,7 @@ struct Args {
     comfort: ComfortMode,
     music: Option<PathBuf>,
     times: Vec<f64>,
+    stats: Option<PathBuf>,
 }
 
 fn parse_args() -> Option<Args> {
@@ -53,6 +56,7 @@ fn parse_args() -> Option<Args> {
         comfort: ComfortMode::Off,
         music: None,
         times: Vec::new(),
+        stats: None,
     };
     while let Some(flag) = it.next() {
         let value = it.next()?;
@@ -65,6 +69,7 @@ fn parse_args() -> Option<Args> {
             "--list" => args.list = Some(value.into()),
             "--wav" => args.wav = Some(value.into()),
             "--music" => args.music = Some(value.into()),
+            "--stats" => args.stats = Some(value.into()),
             "--times" => {
                 args.times = value
                     .split(',')
@@ -237,6 +242,7 @@ fn main() {
             }
         }
     };
+    let mut csv = String::from("preset,time,bass,luma,motion\n");
     let started = std::time::Instant::now();
     for (k, path) in picks.iter().enumerate() {
         let name = path
@@ -245,14 +251,19 @@ fn main() {
             .display()
             .to_string();
         let text = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
+        let mut stats = Stats::default();
         let result = engine.load_preset(&text).and_then(|id| {
             engine.switch_to(id, Transition::Cut)?;
             for step in 0..steps {
-                match &music_file {
-                    Some(m) => engine.push_pcm(&m.step(step), m.channels, m.rate),
-                    None => engine.push_pcm(&music(step, 44_100), 2, 44_100),
-                }
+                let (samples, channels, rate) = match &music_file {
+                    Some(m) => (m.step(step), m.channels, m.rate),
+                    None => (music(step, 44_100), 2, 44_100),
+                };
+                engine.push_pcm(&samples, channels, rate);
                 engine.render_into(step as f64 * STEP_SECONDS, &mut rgba, cw * 4)?;
+                if args.stats.is_some() {
+                    stats.add(step as f64 * STEP_SECONDS, &samples, channels, rate, &rgba);
+                }
                 for (j, _) in snapshots
                     .iter()
                     .enumerate()
@@ -266,7 +277,18 @@ fn main() {
         let first = k * per_preset;
         let (row, col) = (first / cols, first % cols);
         match &result {
-            Ok(()) => println!("{k:3} r{} c{}  {name}", row + 1, col + 1),
+            Ok(()) => {
+                println!("{k:3} r{} c{}  {name}", row + 1, col + 1);
+                if args.stats.is_some() {
+                    println!("      {}", stats.summary());
+                    for [time, bass, luma, motion] in &stats.rows {
+                        csv.push_str(&format!(
+                            "\"{}\",{time:.4},{bass:.5},{luma:.2},{motion:.3}\n",
+                            name.replace('"', "\"\"")
+                        ));
+                    }
+                }
+            }
             Err(e) => {
                 println!("{k:3} r{} c{}  {name}  FAILED: {e}", row + 1, col + 1);
                 rgba.chunks_mut(4)
@@ -286,6 +308,105 @@ fn main() {
         std::process::exit(1);
     }
     println!("wrote {}", args.out.display());
+    if let Some(path) = &args.stats
+        && let Err(e) = std::fs::write(path, csv)
+    {
+        eprintln!("cannot write {}: {e}", path.display());
+        std::process::exit(1);
+    }
+}
+
+/// The bass level, brightness and motion of each step of one preset, for `--stats`.
+#[derive(Default)]
+struct Stats {
+    low: f32,
+    previous: Vec<u8>,
+    /// Time in seconds, bass RMS, mean luma (0-255), mean color change per step (0-255).
+    rows: Vec<[f64; 4]>,
+}
+
+impl Stats {
+    fn add(&mut self, time: f64, samples: &[f32], channels: u8, rate: u32, rgba: &[u8]) {
+        let a = 1.0 - (-std::f32::consts::TAU * 150.0 / rate as f32).exp();
+        let frames = samples.chunks(usize::from(channels));
+        let count = frames.len().max(1) as f32;
+        let mut energy = 0.0;
+        for frame in frames {
+            let x = frame.iter().sum::<f32>() / f32::from(channels);
+            self.low += a * (x - self.low);
+            energy += self.low * self.low;
+        }
+        let pixels = rgba.as_chunks::<4>().0;
+        let n = pixels.len().max(1) as f64;
+        let luma = pixels
+            .iter()
+            .map(|p| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]))
+            .sum::<f64>()
+            / n;
+        let motion = if self.previous.len() == rgba.len() {
+            pixels
+                .iter()
+                .zip(self.previous.as_chunks::<4>().0)
+                .map(|(p, q)| (0..3).map(|c| f64::from(p[c].abs_diff(q[c]))).sum::<f64>())
+                .sum::<f64>()
+                / (n * 3.0)
+        } else {
+            0.0
+        };
+        self.previous.clear();
+        self.previous.extend_from_slice(rgba);
+        self.rows
+            .push([time, f64::from((energy / count).sqrt()), luma, motion]);
+    }
+
+    /// The summary after the first second: mean motion, mean and spread of the
+    /// brightness, and the best correlation of brightness and of motion with the bass
+    /// for a delay of 0 to 10 steps.
+    fn summary(&self) -> String {
+        let rows = &self.rows[self.rows.len().min(60)..];
+        let column = |i: usize| rows.iter().map(|r| r[i]).collect::<Vec<f64>>();
+        let (bass, luma, motion) = (column(1), column(2), column(3));
+        let (r_luma, lag_luma) = best_lag(&bass, &luma);
+        let (r_motion, lag_motion) = best_lag(&bass, &motion);
+        format!(
+            "motion {:.2} (sd {:.2})  luma {:.1} (sd {:.1})  r(bass,luma) {r_luma:+.2} at {lag_luma}  r(bass,motion) {r_motion:+.2} at {lag_motion}",
+            mean(&motion),
+            sd(&motion),
+            mean(&luma),
+            sd(&luma),
+        )
+    }
+}
+
+fn mean(x: &[f64]) -> f64 {
+    x.iter().sum::<f64>() / x.len().max(1) as f64
+}
+
+fn sd(x: &[f64]) -> f64 {
+    let m = mean(x);
+    (x.iter().map(|v| (v - m) * (v - m)).sum::<f64>() / x.len().max(1) as f64).sqrt()
+}
+
+fn correlation(a: &[f64], b: &[f64]) -> f64 {
+    let (ma, mb) = (mean(a), mean(b));
+    let cov: f64 = a.iter().zip(b).map(|(x, y)| (x - ma) * (y - mb)).sum();
+    let norm = (a.iter().map(|x| (x - ma) * (x - ma)).sum::<f64>()
+        * b.iter().map(|y| (y - mb) * (y - mb)).sum::<f64>())
+    .sqrt();
+    if norm > 0.0 { cov / norm } else { 0.0 }
+}
+
+/// The strongest correlation of `response` with `cause` delayed by 0 to 10 steps.
+fn best_lag(cause: &[f64], response: &[f64]) -> (f64, usize) {
+    (0..=10usize.min(cause.len().saturating_sub(2)))
+        .map(|lag| {
+            let n = cause.len() - lag;
+            (correlation(&cause[..n], &response[lag..]), lag)
+        })
+        .fold(
+            (0.0, 0),
+            |best, c| if c.0.abs() > best.0.abs() { c } else { best },
+        )
 }
 
 /// Interleaved samples from a WAV file.
