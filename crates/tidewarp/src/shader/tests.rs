@@ -116,6 +116,8 @@ fn predeclared_names_are_unique_and_parse() {
         "sampler_pc_main",
         "texsize_noisevol_hq",
         "GetBlur3",
+        "get_fft",
+        "get_fft_hz",
     ] {
         assert!(names.contains(name), "{name} is missing");
     }
@@ -167,6 +169,33 @@ fn sampler_prefixes_set_filter_and_wrap() {
     for (name, expected) in cases {
         assert_eq!(TextureSource::of_sampler(name), expected, "{name}");
     }
+}
+
+#[test]
+fn get_fft_and_get_fft_hz_sample_the_spectrum_with_filter_and_clamp() {
+    let text = "shader_body {\n\
+                float pos = uv.x;\n\
+                ret = get_fft(pos) + get_fft(0.1) * get_fft_hz(440.0);\n\
+                }";
+    for stage in [Stage::Warp, Stage::Comp] {
+        let translated = translate(stage, text).unwrap();
+        validate(&translated.wgsl);
+        assert_eq!(
+            translated.textures,
+            vec![source(TextureKind::Spectrum, true, false)]
+        );
+    }
+}
+
+#[test]
+fn a_shader_without_get_fft_binds_no_spectrum() {
+    let translated = translate(Stage::Comp, "shader_body { ret = GetPixel(uv); }").unwrap();
+    assert!(
+        translated
+            .textures
+            .iter()
+            .all(|t| t.kind != TextureKind::Spectrum)
+    );
 }
 
 #[test]

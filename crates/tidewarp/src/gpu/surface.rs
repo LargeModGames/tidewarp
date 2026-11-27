@@ -454,6 +454,7 @@ impl Stage {
                         Source::Main => main,
                         Source::Blur(n) => &blurs[usize::from(*n) - 1].view,
                         Source::Noise(noise) => &gpu.noise[*noise as usize],
+                        Source::Spectrum => &gpu.grey[0],
                         Source::User(_) => &gpu.grey[usize::from(t.dims == 3)],
                     };
                     entries.push(wgpu::BindGroupEntry {

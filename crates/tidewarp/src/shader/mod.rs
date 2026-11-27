@@ -94,6 +94,8 @@ pub(crate) enum TextureKind {
     /// A blurred canvas, 1 to 3.
     Blur(u8),
     Noise(NoiseKind),
+    /// The spectrum behind `get_fft` and `get_fft_hz`, a row of levels on a log frequency axis.
+    Spectrum,
     /// A disk texture by name, lowercase, without `sampler_` and the filter prefix.
     User(String),
 }
@@ -252,6 +254,7 @@ impl TextureSource {
             "blur1" => TextureKind::Blur(1),
             "blur2" => TextureKind::Blur(2),
             "blur3" => TextureKind::Blur(3),
+            "tidewarp_fft" => TextureKind::Spectrum,
             _ => NoiseKind::of_name(rest)
                 .map_or_else(|| TextureKind::User(rest.to_string()), TextureKind::Noise),
         };

@@ -65,6 +65,7 @@ impl From<Translated> for Shader {
                     TextureKind::Main => Source::Main,
                     TextureKind::Blur(n) => Source::Blur(*n),
                     TextureKind::Noise(kind) => Source::Noise(noise(*kind)),
+                    TextureKind::Spectrum => Source::Spectrum,
                     TextureKind::User(name) => Source::User(name.clone()),
                 },
                 filter: use_.filter,

@@ -58,6 +58,8 @@ pub(crate) enum Source {
     /// Blur 1 to 3.
     Blur(u8),
     Noise(NoiseTexture),
+    /// The `get_fft` levels, one row of `FFT_BINS` texels.
+    Spectrum,
     /// A disk texture by name.
     User(String),
 }

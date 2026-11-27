@@ -126,3 +126,18 @@ float3 GetBlur3(float2 uv)
 {
     return tex2D(sampler_blur3, uv).xyz * (blur3_max - blur3_min) + blur3_min;
 }
+
+// MilkDrop 3's spectrum: pos 0 to 1 runs logarithmically from 20 Hz to 20 kHz over the 512
+// bins of sampler_fc_tidewarp_fft, each a level of about 0 to 1, filtered between bins.
+sampler sampler_fc_tidewarp_fft;
+
+float get_fft(float pos)
+{
+    return tex2D(sampler_fc_tidewarp_fft, float2((saturate(pos) * 511.0 + 0.5) / 512.0, 0.5)).x;
+}
+
+// get_fft at a frequency in Hz, clamped to 20 Hz to 20 kHz.
+float get_fft_hz(float freq)
+{
+    return get_fft(log(max(freq, 20.0) / 20.0) / log(1000.0));
+}
