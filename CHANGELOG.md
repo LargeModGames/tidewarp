@@ -42,7 +42,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   compile alone. A block that only compiles with its lines run together, such as a
   name split over two lines, loads that way also when another block has a bad
   statement. The code also reads a lone `.` as 0, a C suffix after a number (`0.99l`),
-  `\\` comments and `_aboeq` with the other underscore comparisons.
+  `\\` comments, `_aboeq` with the other underscore comparisons, and an assignment to a
+  number (`0 = x`) as the value of `x`.
 
 - **Breaking:** `Transition` is `#[non_exhaustive]`, so a `match` on it needs a
   wildcard arm.
