@@ -46,6 +46,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 - A `.milk2` file loaded as a preset with almost no settings.
 - A `.milk` file with a sprite block lost the settings after that block.
+- A negative `zoom` mirrors the image through the centre, as `zoom=-1` presets expect,
+  instead of clamping it to almost zero.
 
 ## [0.2.1] - 2026-11-27
 
