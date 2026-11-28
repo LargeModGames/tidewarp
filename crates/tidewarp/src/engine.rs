@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::fmt;
 
 use crate::audio::{Audio, WINDOW};
-use crate::blend::Mask;
+use crate::blend::{BlendPattern, Mask};
 use crate::canvas::{Canvas, Rgb};
 use crate::comfort::{ComfortMode, FlashLimiter, PHOTOSENSITIVE_BLEND_SECONDS};
-use crate::composite::{composite, mix_into, write_rgba};
+use crate::composite::{composite, write_rgba};
 use crate::custom_shape::ShapeRuntime;
 use crate::custom_wave::{WaveData, WaveRuntime};
 use crate::decor::{borders, motion_vectors};
@@ -21,7 +21,7 @@ use crate::warp::{Mesh, WarpClock};
 use crate::waves::{WaveInput, draw_builtin};
 #[cfg(feature = "gpu")]
 use crate::{
-    gpu::{Gpu, Mixer, Picture, Weight},
+    gpu::{Gpu, Mixer, Picture},
     gpu_run::{GpuRun, GpuStep, Shaders},
 };
 
@@ -80,11 +80,23 @@ pub struct PresetId {
 
 /// How [`Engine::switch_to`] changes to the new preset.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Transition {
     /// Show the new preset at once.
     Cut,
     /// Cross-fade from the current preset over this many seconds.
     Blend(f64),
+    /// Bring the new preset in through a blend pattern, as MilkDrop 3 changes presets.
+    /// In [`ComfortMode::Photosensitive`] it is a cross-fade instead.
+    Pattern {
+        /// The shape the new preset grows through.
+        pattern: BlendPattern,
+        /// How long the change takes.
+        seconds: f64,
+        /// Grow the new preset from the inside of the pattern, such as the middle of a
+        /// circle; otherwise it comes from the outside.
+        inward: bool,
+    },
 }
 
 /// What happened during one call to [`Engine::render_into`].
@@ -235,6 +247,18 @@ struct Partner {
     progress: f32,
     /// The display image of one half while the two are mixed on the CPU.
     colors: Vec<Rgb>,
+}
+
+/// The preset that a blend fades out.
+#[derive(Debug)]
+struct Fade {
+    old: Instance,
+    /// Seconds since the blend started.
+    elapsed: f64,
+    /// Seconds the blend takes.
+    total: f64,
+    /// What the new preset comes in through: a pattern, or an even mix.
+    mask: Mask,
 }
 
 /// Audio and timing shared by all running presets during one step.
@@ -407,6 +431,19 @@ impl Instance {
     }
 }
 
+/// Five numbers from 0 to 1 for the random part of a pattern transition.
+fn pattern_randoms(seed: u64, transition: u64) -> [f32; 5] {
+    let mut state = seed ^ transition.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    std::array::from_fn(|_| {
+        // SplitMix64.
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+    })
+}
+
 /// The compiled equations, waves and shapes of a preset.
 type Compiled = (
     PresetCode,
@@ -433,8 +470,10 @@ pub struct Engine {
     /// Loaded presets by id slot; [`Engine::unload_preset`] frees a slot for the next load.
     templates: Vec<Slot>,
     active: Option<Instance>,
-    /// The preset being faded out, with the blend's elapsed and total seconds.
-    fading: Option<(Instance, f64, f64)>,
+    /// The preset being faded out.
+    fading: Option<Fade>,
+    /// Pattern transitions so far; each one gets its own random numbers.
+    transitions: u64,
     last_time: Option<f64>,
     backlog: f64,
     steps: u64,
@@ -489,6 +528,7 @@ impl Engine {
             templates: Vec::new(),
             active: None,
             fading: None,
+            transitions: 0,
             last_time: None,
             backlog: 0.0,
             steps: 0,
@@ -712,9 +752,10 @@ impl Engine {
     /// change is a blend of at least five seconds.
     pub fn switch_to(&mut self, id: PresetId, transition: Transition) -> Result<(), Error> {
         let transition = match (self.config.comfort, transition) {
-            (ComfortMode::Photosensitive, Transition::Blend(s)) if s.is_finite() => {
-                Transition::Blend(s.max(PHOTOSENSITIVE_BLEND_SECONDS))
-            }
+            (
+                ComfortMode::Photosensitive,
+                Transition::Blend(s) | Transition::Pattern { seconds: s, .. },
+            ) if s.is_finite() => Transition::Blend(s.max(PHOTOSENSITIVE_BLEND_SECONDS)),
             (ComfortMode::Photosensitive, _) => Transition::Blend(PHOTOSENSITIVE_BLEND_SECONDS),
             (_, other) => other,
         };
@@ -728,14 +769,27 @@ impl Engine {
         let current = self.active.replace(instance);
         // During a blend, the preset that is more visible now becomes the one to fade out.
         let old = match (self.fading.take(), current) {
-            (Some((fading, elapsed, total)), Some(current)) if elapsed / total < 0.5 => {
+            (Some(fade), Some(current)) if fade.elapsed / fade.total < 0.5 => {
                 drop(current);
-                Some(fading)
+                Some(fade.old)
             }
             (_, current) => current,
         };
-        self.fading = match (transition, old) {
-            (Transition::Blend(seconds), Some(old)) if seconds > 0.0 && seconds.is_finite() => {
+        let (seconds, mask) = match transition {
+            Transition::Cut => (0.0, Mask::new(None, false, [0.5; 5])),
+            Transition::Blend(seconds) => (seconds, Mask::new(None, false, [0.5; 5])),
+            Transition::Pattern {
+                pattern,
+                seconds,
+                inward,
+            } => {
+                self.transitions += 1;
+                let random = pattern_randoms(self.config.seed, self.transitions);
+                (seconds, Mask::new(Some(pattern), inward, random))
+            }
+        };
+        self.fading = match old {
+            Some(old) if seconds > 0.0 && seconds.is_finite() => {
                 if let Some(active) = self.active.as_mut() {
                     // The new preset starts from the old image, so the fade has no black gap.
                     #[cfg(feature = "gpu")]
@@ -750,7 +804,12 @@ impl Engine {
                         }
                     });
                 }
-                Some((old, 0.0, seconds))
+                Some(Fade {
+                    old,
+                    elapsed: 0.0,
+                    total: seconds,
+                    mask,
+                })
             }
             _ => None,
         };
@@ -817,7 +876,7 @@ impl Engine {
         let (w, h) = (self.config.width as usize, self.config.height as usize);
         #[cfg(feature = "gpu")]
         let gpu = self.gpu.as_ref();
-        let fading = self.fading.as_mut().map(|(i, _, _)| i);
+        let fading = self.fading.as_mut().map(|fade| &mut fade.old);
         for instance in self.active.iter_mut().chain(fading) {
             instance.each_half(&mut |half| {
                 half.size = [w, h];
@@ -878,10 +937,10 @@ impl Engine {
         if let Some(active) = self.active.as_mut() {
             out_of_fuel |= active.step(&input, &mut self.shared);
         }
-        if let Some((old, elapsed, total)) = self.fading.as_mut() {
-            out_of_fuel |= old.step(&input, &mut self.shared);
-            *elapsed += STEP_SECONDS;
-            if *elapsed >= *total {
+        if let Some(fade) = self.fading.as_mut() {
+            out_of_fuel |= fade.old.step(&input, &mut self.shared);
+            fade.elapsed += STEP_SECONDS;
+            if fade.elapsed >= fade.total {
                 self.fading = None;
             }
         }
@@ -900,10 +959,12 @@ impl Engine {
                 self.colors.resize(pixels, [0.0; 3]);
             }
         }
-        if let Some((old, elapsed, total)) = self.fading.as_mut() {
-            old.display(&mut self.fade_colors);
-            let t = (*elapsed / *total).clamp(0.0, 1.0) as f32;
-            mix_into(&mut self.colors, &self.fade_colors, |_| t);
+        if let Some(fade) = self.fading.as_mut() {
+            fade.old.display(&mut self.fade_colors);
+            let size = [self.config.width as usize, self.config.height as usize];
+            let t = (fade.elapsed / fade.total).clamp(0.0, 1.0) as f32;
+            fade.mask
+                .mix_into(&mut self.colors, &self.fade_colors, size, t);
         }
     }
 
@@ -914,10 +975,12 @@ impl Engine {
         let (gpu, mixer) = (self.gpu.as_ref()?, self.mixer.as_mut()?);
         let mut encoder = mixer.begin(gpu);
         let mut picture = self.active.as_mut()?.present(gpu, mixer, &mut encoder)?;
-        if let Some((old, elapsed, total)) = self.fading.as_mut() {
-            let under = old.present(gpu, mixer, &mut encoder)?;
-            let t = (*elapsed / *total).clamp(0.0, 1.0) as f32;
-            picture = mixer.mix(gpu, &mut encoder, &picture, &under, Weight::Even(t));
+        if let Some(fade) = self.fading.as_mut() {
+            let under = fade.old.present(gpu, mixer, &mut encoder)?;
+            let size = [self.config.width as usize, self.config.height as usize];
+            let t = (fade.elapsed / fade.total).clamp(0.0, 1.0) as f32;
+            let weight = fade.mask.gpu_weight(gpu, size, t);
+            picture = mixer.mix(gpu, &mut encoder, &picture, &under, weight);
         }
         mixer.read(gpu, encoder, &picture, &mut self.colors);
         Some(())
@@ -995,6 +1058,7 @@ mod tests {
     use super::*;
 
     mod double;
+    mod pattern;
 
     const SIMPLE: &str = "[preset00]\nfDecay=0.9\nzoom=1.02\nfWaveAlpha=1\nnWaveMode=0\n\
         per_frame_1=wave_r = 0.5 + 0.5*sin(time);\nper_pixel_1=rot = rot + rad*0.1;\n";
@@ -1261,7 +1325,7 @@ mod tests {
         engine.resize(80, 40);
         let mut rgba = vec![0u8; 80 * 40 * 4];
         engine.render_into(1.0 / 30.0, &mut rgba, 80 * 4).unwrap();
-        let fading = engine.fading.as_ref().map(|(i, _, _)| i);
+        let fading = engine.fading.as_ref().map(|fade| &fade.old);
         for instance in engine.active.iter().chain(fading) {
             for canvas in [&instance.canvas, &instance.previous] {
                 assert_eq!(canvas.pixels().len(), 1);
@@ -1361,7 +1425,7 @@ mod tests {
         engine.switch_to(first, Transition::Cut).unwrap();
         engine.switch_to(other, Transition::Cut).unwrap();
         assert!(
-            matches!(engine.fading, Some((_, _, total)) if total >= PHOTOSENSITIVE_BLEND_SECONDS)
+            matches!(engine.fading, Some(Fade { total, .. }) if total >= PHOTOSENSITIVE_BLEND_SECONDS)
         );
     }
 
@@ -1470,7 +1534,7 @@ mod tests {
         render(&mut engine, 0.0);
         engine.switch_to(c, Transition::Blend(2.0)).unwrap();
         assert_eq!(engine.current_preset(), Some(c));
-        assert!(matches!(engine.fading, Some((ref old, _, _)) if old.id == a));
+        assert!(matches!(engine.fading, Some(Fade { ref old, .. }) if old.id == a));
     }
 
     #[test]

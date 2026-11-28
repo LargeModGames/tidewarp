@@ -59,6 +59,7 @@ mod vars;
 mod warp;
 mod waves;
 
+pub use blend::BlendPattern;
 pub use comfort::ComfortMode;
 pub use engine::{Config, Engine, Error, FrameInfo, MAX_SIDE, PresetId, STEP_SECONDS, Transition};
 pub use preset::ParseError;

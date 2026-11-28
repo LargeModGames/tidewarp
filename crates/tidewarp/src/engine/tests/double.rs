@@ -157,7 +157,9 @@ fn a_cut_into_a_double_is_a_slow_blend_in_the_photosensitive_mode() {
     engine.switch_to(single, Transition::Cut).unwrap();
     render(&mut engine, 0.0);
     engine.switch_to(id, Transition::Cut).unwrap();
-    assert!(matches!(engine.fading, Some((_, _, total)) if total >= PHOTOSENSITIVE_BLEND_SECONDS));
+    assert!(
+        matches!(engine.fading, Some(Fade { total, .. }) if total >= PHOTOSENSITIVE_BLEND_SECONDS)
+    );
 }
 
 #[test]
