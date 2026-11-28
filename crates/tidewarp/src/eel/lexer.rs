@@ -1,13 +1,13 @@
 //! Tokenizer for the EEL expression language.
 
-use super::EelError;
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Token {
     Num(f64),
     /// A variable or function name, lowercased.
     Ident(String),
     Op(&'static str),
+    /// Text that is no token, with the reason; the parser reports it as an error.
+    Bad(&'static str),
 }
 
 /// Operators, longest first so that `===` wins over `==` and `=`.
@@ -17,7 +17,7 @@ const OPERATORS: [&str; 39] = [
     ":", ";", ",", "(", ")", "[",
 ];
 
-pub(crate) fn tokenize(source: &str) -> Result<Vec<(Token, usize)>, EelError> {
+pub(crate) fn tokenize(source: &str) -> Vec<(Token, usize)> {
     let bytes = source.as_bytes();
     let mut tokens = Vec::new();
     let mut i = 0;
@@ -44,9 +44,11 @@ pub(crate) fn tokenize(source: &str) -> Result<Vec<(Token, usize)>, EelError> {
                 i += 1;
             }
         } else if c == b'$' {
-            let (value, len) =
-                dollar(&source[i..]).ok_or_else(|| EelError::new("unknown $ constant", i))?;
-            tokens.push((Token::Num(value), i));
+            let (token, len) = dollar(&source[i..])
+                .map_or((Token::Bad("unknown $ constant"), 1), |(v, len)| {
+                    (Token::Num(v), len)
+                });
+            tokens.push((token, i));
             i += len;
         } else if c.is_ascii_alphabetic() || c == b'_' {
             let start = i;
@@ -63,10 +65,11 @@ pub(crate) fn tokenize(source: &str) -> Result<Vec<(Token, usize)>, EelError> {
             tokens.push((Token::Op(op), i));
             i += op.len();
         } else {
-            return Err(EelError::new("unexpected character", i));
+            tokens.push((Token::Bad("unexpected character"), i));
+            i += source[i..].chars().next().map_or(1, char::len_utf8);
         }
     }
-    Ok(tokens)
+    tokens
 }
 
 /// Reads a decimal or `0x` hexadecimal number and returns it with its length; a lone `.` is 0.
@@ -144,11 +147,7 @@ mod tests {
     use super::*;
 
     fn kinds(source: &str) -> Vec<Token> {
-        tokenize(source)
-            .unwrap()
-            .into_iter()
-            .map(|(t, _)| t)
-            .collect()
+        tokenize(source).into_iter().map(|(t, _)| t).collect()
     }
 
     #[test]
@@ -220,15 +219,19 @@ mod tests {
     #[test]
     fn pathological_input_tokenizes_in_linear_time() {
         let start = std::time::Instant::now();
-        assert!(tokenize(&"$pi+".repeat(200_000)).is_ok());
-        assert!(tokenize(&format!("1{}", ".".repeat(400_000))).is_ok());
+        assert_eq!(tokenize(&"$pi+".repeat(200_000)).len(), 400_000);
+        assert_eq!(tokenize(&format!("1{}", ".".repeat(400_000))).len(), 1);
         assert!(start.elapsed().as_secs() < 5);
     }
 
     #[test]
-    fn unknown_characters_are_errors() {
-        assert!(tokenize("a # b").is_err());
-        assert!(tokenize("$zz").is_err());
+    fn unknown_characters_become_bad_tokens() {
+        assert_eq!(kinds("a # b")[1], Token::Bad("unexpected character"));
+        assert_eq!(kinds("$zz")[0], Token::Bad("unknown $ constant"));
+        assert_eq!(
+            kinds("\u{e9}1"),
+            vec![Token::Bad("unexpected character"), Token::Num(1.0)]
+        );
     }
 
     #[test]

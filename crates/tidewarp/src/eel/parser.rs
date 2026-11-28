@@ -50,12 +50,20 @@ pub(crate) enum BinOp {
 }
 
 pub(crate) fn parse(source: &str) -> Result<Expr, EelError> {
-    let tokens = tokenize(source)?;
+    parse_tokens(tokenize(source), source.len())
+}
+
+/// Parses the tokens of code that ends at byte `end` of its source text.
+pub(super) fn parse_tokens(tokens: Vec<(Token, usize)>, end: usize) -> Result<Expr, EelError> {
+    if let Some((Token::Bad(message), at)) = tokens.iter().find(|(t, _)| matches!(t, Token::Bad(_)))
+    {
+        return Err(EelError::new(*message, *at));
+    }
     let mut parser = Parser {
         tokens,
         pos: 0,
         depth: 0,
-        end: source.len(),
+        end,
     };
     let expr = parser.sequence()?;
     match parser.tokens.get(parser.pos) {
@@ -353,6 +361,7 @@ impl Parser {
                 Ok(inner)
             }
             Token::Op(_) => Err(EelError::new("unexpected operator", at)),
+            Token::Bad(message) => Err(EelError::new(message, at)),
         }
     }
 }
