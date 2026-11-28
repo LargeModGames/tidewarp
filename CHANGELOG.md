@@ -6,6 +6,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-28
+
 ### Added
 
 - `TextureFolder` (feature `textures`): finds the JPEG, PNG and TGA files under some
@@ -13,11 +15,6 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - The `preset_sweep` example plays every preset under some folders and reports load
   errors, panics, render errors, black or frozen images and slow frames, as a CSV and
   grouped by message.
-
-- The `tidewarp-term` crate, released as 0.2.1 with the workspace version: a Kitty
-  encoder and a Sixel encoder with a median-cut palette per frame and tall pixels
-  through the aspect ratio, and `fit` for the render size of a cell area.
-
 - MilkDrop 3 double presets: `Engine::load_preset` reads the text of a `.milk2` file
   and gives one id. Both presets run and mix through the blend pattern of the file, at
   its progress and direction; the 20 patterns that the MilkDrop 3 preset files use are
@@ -65,6 +62,9 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ### Added
 
+- The `tidewarp-term` crate, released as 0.2.1 with the workspace version: a Kitty
+  encoder and a Sixel encoder with a median-cut palette per frame and tall pixels
+  through the aspect ratio, and `fit` for the render size of a cell area.
 - Disk textures:
   - `Engine::set_texture_names`, `Engine::textures_needed`, `Engine::add_texture` and
     `Engine::remove_texture`, with `TextureImage` and `Error::Texture`.
@@ -154,7 +154,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - Presets with pixel shaders. They fail to load with `Error::NeedsShaders` unless
   `Config::allow_shader_presets` is set.
 
-[Unreleased]: https://github.com/LargeModGames/tidewarp/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/LargeModGames/tidewarp/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/LargeModGames/tidewarp/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/LargeModGames/tidewarp/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/LargeModGames/tidewarp/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/LargeModGames/tidewarp/releases/tag/v0.1.0
