@@ -46,3 +46,4 @@ required-features = ["gpu"]
 [[example]]
 name = "preset_sweep"
 required-features = ["gpu"]
+test = true

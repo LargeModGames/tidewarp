@@ -1,7 +1,7 @@
-//! Plays every `.milk` and `.milk2` preset under the given folders for a few seconds on the GPU and
-//! reports what fails: load errors, switch errors, panics, render errors, black or frozen
-//! images, and slow frames. It writes one CSV line per preset and prints the failure
-//! groups.
+//! Plays every `.milk` and `.milk2` preset under the given folders for a few seconds on the
+//! GPU, each on a fresh engine at 1280x720, and reports what fails: load errors, switch
+//! errors, panics, render errors, black or frozen images, and slow frames. It writes one CSV
+//! line per preset and prints the failure groups.
 //!
 //! ```text
 //! cargo run --release --features gpu,textures --example preset_sweep -- <folder>...
@@ -19,8 +19,8 @@ use std::time::Instant;
 
 use tidewarp::{Config, Engine, Error, PresetId, STEP_SECONDS, Transition};
 
-const WIDTH: u32 = 160;
-const HEIGHT: u32 = 90;
+/// Presets size many effects in pixels, so a small image floods, empties or stalls them.
+const SIZE: [u32; 2] = [1280, 720];
 const RATE: u32 = 44_100;
 /// The last steps of a run, where the image is judged for black and frozen.
 const JUDGED: usize = 60;
@@ -90,7 +90,6 @@ fn main() {
 
     // A panic is reported in the CSV, not on stderr.
     std::panic::set_hook(Box::new(|_| {}));
-    let mut engine = new_engine(&names);
     let mut csv = std::fs::File::create(&out).expect("the CSV file");
     writeln!(
         csv,
@@ -103,26 +102,26 @@ fn main() {
     for (n, path) in mine.iter().enumerate() {
         let text = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
         let clock = Instant::now();
-        let outcome =
-            match catch_unwind(AssertUnwindSafe(|| play(&mut engine, &text, &files, steps))) {
-                Ok(outcome) => outcome,
-                Err(payload) => {
-                    engine = new_engine(&names);
-                    let message = payload
-                        .downcast_ref::<String>()
-                        .cloned()
-                        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-                        .unwrap_or_default();
-                    Outcome {
-                        status: "panic",
-                        detail: message,
-                        ms_per_frame: 0.0,
-                        luma: 0.0,
-                        motion: 0.0,
-                        skipped: 0,
-                    }
+        let outcome = match catch_unwind(AssertUnwindSafe(|| {
+            play(&names, &text, &files, steps, SIZE)
+        })) {
+            Ok(outcome) => outcome,
+            Err(payload) => {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                Outcome {
+                    status: "panic",
+                    detail: message,
+                    ms_per_frame: 0.0,
+                    luma: 0.0,
+                    motion: 0.0,
+                    skipped: 0,
                 }
-            };
+            }
+        };
         let name = path.strip_prefix(common(&folders, path)).unwrap_or(path);
         let detail = outcome.detail.replace([',', '\n', '\r'], " ");
         writeln!(
@@ -175,10 +174,10 @@ fn main() {
     }
 }
 
-fn new_engine(names: &[String]) -> Engine {
+fn new_engine(names: &[String], [width, height]: [u32; 2]) -> Engine {
     let config = Config {
-        width: WIDTH,
-        height: HEIGHT,
+        width,
+        height,
         ..Config::default()
     };
     let mut engine = Engine::with_gpu(config).expect("a GPU");
@@ -186,37 +185,35 @@ fn new_engine(names: &[String]) -> Engine {
     engine
 }
 
+/// Plays one preset on a fresh engine, so its time, `rand()` and texture picks do not depend
+/// on the presets before it.
 fn play(
-    engine: &mut Engine,
+    names: &[String],
     text: &str,
     files: &BTreeMap<String, PathBuf>,
     steps: usize,
+    size: [u32; 2],
 ) -> Outcome {
+    let mut engine = new_engine(names, size);
     let id = match engine.load_preset(text) {
         Ok(id) => id,
         Err(e) => return Outcome::failed("load", e),
     };
     let skipped = engine.skipped(id).len();
-    let added = add_textures(engine, id, files);
-    let switched = engine.switch_to(id, Transition::Cut);
-    for name in &added {
-        engine.remove_texture(name);
-    }
-    if let Err(e) = switched {
-        let _ = engine.unload_preset(id);
+    add_textures(&mut engine, id, files);
+    if let Err(e) = engine.switch_to(id, Transition::Cut) {
         return Outcome::failed("switch", e);
     }
-    let pixels = (WIDTH * HEIGHT) as usize;
+    let pixels = (size[0] * size[1]) as usize;
     let (mut rgba, mut previous) = (vec![0u8; pixels * 4], vec![0u8; pixels * 4]);
     let (mut luma, mut motion, mut seconds) = (0.0, 0.0, 0.0);
     for step in 0..steps {
         engine.push_pcm(&music(step, RATE), 2, RATE);
         let clock = Instant::now();
         let rendered =
-            engine.render_into(step as f64 * STEP_SECONDS, &mut rgba, WIDTH as usize * 4);
+            engine.render_into(step as f64 * STEP_SECONDS, &mut rgba, size[0] as usize * 4);
         seconds += clock.elapsed().as_secs_f64();
         if let Err(e) = rendered {
-            let _ = engine.unload_preset(id);
             return Outcome::failed("render", e);
         }
         if step >= steps - JUDGED {
@@ -238,7 +235,6 @@ fn play(
         }
         std::mem::swap(&mut rgba, &mut previous);
     }
-    let _ = engine.unload_preset(id);
     let (luma, motion) = (luma / JUDGED as f64, motion / JUDGED as f64);
     let ms_per_frame = seconds * 1000.0 / steps as f64;
     let status = if luma < 2.0 {
@@ -325,12 +321,7 @@ fn texture_files(dirs: &[PathBuf]) -> BTreeMap<String, PathBuf> {
 }
 
 #[cfg(feature = "textures")]
-fn add_textures(
-    engine: &mut Engine,
-    id: PresetId,
-    files: &BTreeMap<String, PathBuf>,
-) -> Vec<String> {
-    let mut added = Vec::new();
+fn add_textures(engine: &mut Engine, id: PresetId, files: &BTreeMap<String, PathBuf>) {
     for name in engine.textures_needed(id) {
         let Some(path) = files.get(&name) else {
             continue;
@@ -338,19 +329,14 @@ fn add_textures(
         let image = std::fs::read(path)
             .ok()
             .and_then(|bytes| tidewarp::TextureImage::decode(&bytes).ok());
-        if let Some(image) = image
-            && engine.add_texture(&name, image).is_ok()
-        {
-            added.push(name);
+        if let Some(image) = image {
+            let _ = engine.add_texture(&name, image);
         }
     }
-    added
 }
 
 #[cfg(not(feature = "textures"))]
-fn add_textures(_: &mut Engine, _: PresetId, _: &BTreeMap<String, PathBuf>) -> Vec<String> {
-    Vec::new()
-}
+fn add_textures(_: &mut Engine, _: PresetId, _: &BTreeMap<String, PathBuf>) {}
 
 /// Stereo samples for one step: a kick on each beat at 120 bpm, a bass line, a chord and a
 /// hi-hat, as in the contact sheet.
@@ -379,4 +365,25 @@ fn music(step: usize, rate: u32) -> Vec<f32> {
             [s, s]
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preset_is_judged_the_same_after_other_presets() {
+        if let Err(e) = Engine::with_gpu(Config::default()) {
+            eprintln!("skipping: no GPU adapter ({e})");
+            return;
+        }
+        let text = "per_frame_1=wave_r = rand(100)/100; wave_b = 0.5 + 0.5*sin(time);\n\
+                    fWaveAlpha=1\nfWaveScale=2\n";
+        let files = BTreeMap::new();
+        let alone = play(&[], text, &files, JUDGED, [160, 90]);
+        let other = "per_frame_1=wave_g = rand(100)/100;\n";
+        play(&[], other, &files, JUDGED, [160, 90]);
+        let after = play(&[], text, &files, JUDGED, [160, 90]);
+        assert_eq!((alone.luma, alone.motion), (after.luma, after.motion));
+    }
 }
