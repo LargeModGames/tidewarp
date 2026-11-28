@@ -59,7 +59,8 @@ pub(crate) fn composite(canvas: &Canvas, params: &FrameParams, out: &mut Vec<Rgb
 pub(crate) fn mix_into(colors: &mut [Rgb], under: &[Rgb], weight: impl Fn(usize) -> f32) {
     for (i, (color, under)) in colors.iter_mut().zip(under).enumerate() {
         let t = weight(i);
-        *color = std::array::from_fn(|k| under[k] + (color[k] - under[k]) * t);
+        // Exact at both ends: weight 0 gives `under` and weight 1 gives `colors`.
+        *color = std::array::from_fn(|k| under[k] * (1.0 - t) + color[k] * t);
     }
 }
 

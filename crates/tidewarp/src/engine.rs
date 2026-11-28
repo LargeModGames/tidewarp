@@ -12,6 +12,7 @@ use crate::custom_wave::{WaveData, WaveRuntime};
 use crate::decor::{borders, motion_vectors};
 use crate::draw::{DrawList, Prim};
 use crate::equations::{CodeError, Inputs, PresetCode, STEP_FUEL, Shared};
+use crate::milk2::{self, Mix};
 use crate::preset::{CUSTOM_SLOTS, Join, ParseError, Preset};
 use crate::textures::{self, Stored, TextureImage};
 use crate::vars::{FrameParams, Settings, V};
@@ -31,6 +32,8 @@ const MAX_STEPS_PER_RENDER: u32 = 8;
 const SHAPE_PIXELS_PER_AREA: u64 = 16;
 /// Width and height are limited to this many pixels.
 pub const MAX_SIDE: u32 = 4096;
+/// Changes a preset's seed into the seed of the second preset of a double.
+const SECOND_HALF_SEED: u64 = 0x9e37_79b9;
 
 /// Engine settings.
 #[derive(Debug, Clone, PartialEq)]
@@ -142,6 +145,20 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    /// The error with the half of a double preset it came from, 1 or 2, in its text.
+    fn in_half(self, half: u8) -> Error {
+        match self {
+            Error::Code { block, message } => Error::Code {
+                block: format!("preset{half}/{block}"),
+                message,
+            },
+            Error::Shader(message) => Error::Shader(format!("preset{half}: {message}")),
+            other => other,
+        }
+    }
+}
+
 impl From<ParseError> for Error {
     fn from(e: ParseError) -> Error {
         Error::Parse(e)
@@ -166,8 +183,18 @@ struct Template {
     settings: Settings,
     /// The texture behind each disk-texture sampler; `None` keeps the grey stand-in.
     picks: Vec<(String, Option<String>)>,
+    /// The second preset of a double preset, and how the two mix.
+    partner: Option<Box<(Template, Mix)>>,
     #[cfg(feature = "gpu")]
     shaders: Shaders,
+}
+
+impl Template {
+    /// The texture picks of this preset and of its second half.
+    fn picks(&self) -> impl Iterator<Item = &(String, Option<String>)> {
+        let partner = self.partner.iter().flat_map(|partner| &partner.0.picks);
+        self.picks.iter().chain(partner)
+    }
 }
 
 /// A place for one loaded preset. Unloading bumps the generation, so old ids stop working.
@@ -177,7 +204,8 @@ struct Slot {
     template: Option<Template>,
 }
 
-/// A running preset with its own feedback image.
+/// A running preset with its own feedback image. A double preset is one instance that
+/// carries its second half as a partner.
 #[derive(Debug)]
 struct Instance {
     id: PresetId,
@@ -191,9 +219,19 @@ struct Instance {
     params: FrameParams,
     /// What the last step drew on top of the warped image.
     draw: DrawList,
+    partner: Option<Box<Partner>>,
     /// The GPU side of the preset, on an engine made with `Engine::with_gpu`.
     #[cfg(feature = "gpu")]
     gpu: Option<GpuRun>,
+}
+
+/// The second preset of a running double preset.
+#[derive(Debug)]
+struct Partner {
+    half: Instance,
+    mix: Mix,
+    /// The display image of one half while the two are mixed on the CPU.
+    colors: Vec<Rgb>,
 }
 
 /// Audio and timing shared by all running presets during one step.
@@ -209,17 +247,41 @@ struct StepInput<'a> {
 }
 
 impl Instance {
-    /// The display pass on the CPU into `out`, one color per pixel.
+    /// The display pass on the CPU into `out`, one color per pixel; a double preset mixes
+    /// its two halves.
     fn display(&mut self, out: &mut Vec<Rgb>) {
         composite(&self.canvas, &self.params, out);
+        if let Some(partner) = self.partner.as_mut() {
+            partner.half.display(&mut partner.colors);
+            // The second preset lies over the first one.
+            std::mem::swap(out, &mut partner.colors);
+            mix_into(out, &partner.colors, |_| partner.mix.progress);
+        }
     }
 
-    /// Adds the display pass on the GPU to `encoder`; `None` for a preset that runs on
-    /// the CPU.
+    /// Adds the display pass on the GPU to `encoder`, and for a double preset the mix of
+    /// its halves; `None` for a preset that runs on the CPU.
     #[cfg(feature = "gpu")]
-    fn present(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) -> Option<Picture> {
-        let run = self.gpu.as_mut()?;
-        Some(run.present(gpu, &self.params, encoder))
+    fn present(
+        &mut self,
+        gpu: &Gpu,
+        mixer: &mut Mixer,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Option<Picture> {
+        let own = self.gpu.as_mut()?.present(gpu, &self.params, encoder);
+        let Some(partner) = self.partner.as_mut() else {
+            return Some(own);
+        };
+        let second = partner.half.present(gpu, mixer, encoder)?;
+        Some(mixer.mix(gpu, encoder, &second, &own, partner.mix.progress))
+    }
+
+    /// Calls `f` on this preset and, for a double preset, on its second half.
+    fn each_half(&mut self, f: &mut impl FnMut(&mut Instance)) {
+        f(self);
+        if let Some(partner) = self.partner.as_mut() {
+            partner.half.each_half(f);
+        }
     }
 
     fn new(id: PresetId, template: Template, config: &Config, on_gpu: bool) -> Instance {
@@ -234,6 +296,7 @@ impl Instance {
             mesh: Mesh::new(config.mesh_x as usize, config.mesh_y as usize),
             params: FrameParams::default(),
             draw: DrawList::new(w, h),
+            partner: None,
             #[cfg(feature = "gpu")]
             gpu: None,
         }
@@ -249,10 +312,23 @@ impl Instance {
         for shape in t.shapes.iter_mut().flatten() {
             shape.init(inputs, &q, shared);
         }
+        if let Some(partner) = self.partner.as_mut() {
+            partner.half.init(inputs, shared);
+        }
     }
 
-    /// Runs one step and reports whether the preset code ran out of fuel.
+    /// Runs one step, of both halves for a double preset, and reports whether preset code
+    /// ran out of fuel.
     fn step(&mut self, input: &StepInput<'_>, shared: &mut Shared) -> bool {
+        let mut out_of_fuel = self.step_alone(input, shared);
+        if let Some(partner) = self.partner.as_mut() {
+            out_of_fuel |= partner.half.step(input, shared);
+        }
+        out_of_fuel
+    }
+
+    /// Runs one step of this preset with its own fuel.
+    fn step_alone(&mut self, input: &StepInput<'_>, shared: &mut Shared) -> bool {
         let inputs = &input.inputs;
         let t = &mut self.template;
         shared.fuel = STEP_FUEL;
@@ -451,7 +527,9 @@ impl Engine {
         &self.config
     }
 
-    /// Parses and compiles `.milk` preset text. Reading the file is up to the host.
+    /// Parses and compiles `.milk` preset text, or the text of a MilkDrop 3 `.milk2` double
+    /// preset, which plays as one preset: its two presets run together and mix through its
+    /// blend pattern. Reading the file is up to the host.
     pub fn load_preset(&mut self, text: &str) -> Result<PresetId, Error> {
         let slot = self
             .templates
@@ -462,7 +540,22 @@ impl Engine {
             slot,
             generation: self.templates.get(slot).map_or(0, |s| s.generation),
         };
-        let template = self.compile_template(text, self.preset_seed(id))?;
+        let seed = self.preset_seed(id);
+        let template = match milk2::split(text) {
+            None => self.compile_template(text, seed)?,
+            Some(double) => {
+                let double = double?;
+                let [first, second] = &double.halves;
+                let mut template = self
+                    .compile_template(first, seed)
+                    .map_err(|e| e.in_half(1))?;
+                let partner = self
+                    .compile_template(second, seed ^ SECOND_HALF_SEED)
+                    .map_err(|e| e.in_half(2))?;
+                template.partner = Some(Box::new((partner, double.mix)));
+                template
+            }
+        };
         if slot == self.templates.len() {
             self.templates.push(Slot::default());
         }
@@ -506,6 +599,7 @@ impl Engine {
             shapes,
             settings,
             picks,
+            partner: None,
             #[cfg(feature = "gpu")]
             shaders,
         })
@@ -530,8 +624,7 @@ impl Engine {
             return Vec::new();
         };
         let mut names: Vec<String> = template
-            .picks
-            .iter()
+            .picks()
             .filter_map(|(_, name)| name.clone())
             .filter(|name| !self.textures.contains_key(name))
             .collect();
@@ -637,13 +730,17 @@ impl Engine {
             (Transition::Blend(seconds), Some(old)) if seconds > 0.0 && seconds.is_finite() => {
                 if let Some(active) = self.active.as_mut() {
                     // The new preset starts from the old image, so the fade has no black gap.
-                    active.canvas = old.canvas.clone();
                     #[cfg(feature = "gpu")]
-                    if let (Some(run), Some(old_run), Some(gpu)) =
-                        (active.gpu.as_mut(), old.gpu.as_ref(), self.gpu.as_ref())
-                    {
-                        run.start_from(gpu, old_run);
-                    }
+                    let gpu = self.gpu.as_ref();
+                    active.each_half(&mut |half| {
+                        half.canvas = old.canvas.clone();
+                        #[cfg(feature = "gpu")]
+                        if let (Some(run), Some(old_run), Some(gpu)) =
+                            (half.gpu.as_mut(), old.gpu.as_ref(), gpu)
+                        {
+                            run.start_from(gpu, old_run);
+                        }
+                    });
                 }
                 Some((old, 0.0, seconds))
             }
@@ -653,12 +750,16 @@ impl Engine {
     }
 
     /// A running copy of a loaded preset, with its GPU side on a GPU engine; `seed` makes
-    /// the random numbers of its shaders.
-    fn instantiate(&self, id: PresetId, template: Template, seed: u64) -> Result<Instance, Error> {
-        #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
+    /// the random numbers of its shaders. A double preset gets its second half as a partner.
+    #[cfg_attr(not(feature = "gpu"), allow(clippy::only_used_in_recursion))]
+    fn instantiate(
+        &self,
+        id: PresetId,
+        mut template: Template,
+        seed: u64,
+    ) -> Result<Instance, Error> {
+        let partner = template.partner.take();
         let mut instance = Instance::new(id, template, &self.config, self.on_gpu());
-        #[cfg(not(feature = "gpu"))]
-        let _ = seed;
         #[cfg(feature = "gpu")]
         if let Some(gpu) = self.gpu.as_ref() {
             let user = instance
@@ -681,6 +782,15 @@ impl Engine {
             )?;
             instance.gpu = Some(run);
         }
+        if let Some(partner) = partner {
+            let (half, mix) = *partner;
+            let half = self.instantiate(id, half, seed ^ SECOND_HALF_SEED)?;
+            instance.partner = Some(Box::new(Partner {
+                half,
+                mix,
+                colors: Vec::new(),
+            }));
+        }
         Ok(instance)
     }
 
@@ -696,16 +806,20 @@ impl Engine {
         self.config.width = width.clamp(1, side);
         self.config.height = height.clamp(1, side);
         let (w, h) = (self.config.width as usize, self.config.height as usize);
+        #[cfg(feature = "gpu")]
+        let gpu = self.gpu.as_ref();
         let fading = self.fading.as_mut().map(|(i, _, _)| i);
         for instance in self.active.iter_mut().chain(fading) {
-            instance.size = [w, h];
-            #[cfg(feature = "gpu")]
-            if let (Some(run), Some(gpu)) = (instance.gpu.as_mut(), self.gpu.as_ref()) {
-                run.resize(gpu, w as u32, h as u32);
-                continue;
-            }
-            instance.canvas = instance.canvas.resized(w, h);
-            instance.previous = instance.previous.resized(w, h);
+            instance.each_half(&mut |half| {
+                half.size = [w, h];
+                #[cfg(feature = "gpu")]
+                if let (Some(run), Some(gpu)) = (half.gpu.as_mut(), gpu) {
+                    run.resize(gpu, w as u32, h as u32);
+                    return;
+                }
+                half.canvas = half.canvas.resized(w, h);
+                half.previous = half.previous.resized(w, h);
+            });
         }
     }
 
@@ -790,9 +904,9 @@ impl Engine {
     fn present(&mut self) -> Option<()> {
         let (gpu, mixer) = (self.gpu.as_ref()?, self.mixer.as_mut()?);
         let mut encoder = mixer.begin(gpu);
-        let mut picture = self.active.as_mut()?.present(gpu, &mut encoder)?;
+        let mut picture = self.active.as_mut()?.present(gpu, mixer, &mut encoder)?;
         if let Some((old, elapsed, total)) = self.fading.as_mut() {
-            let under = old.present(gpu, &mut encoder)?;
+            let under = old.present(gpu, mixer, &mut encoder)?;
             let t = (*elapsed / *total).clamp(0.0, 1.0) as f32;
             picture = mixer.mix(gpu, &mut encoder, &picture, &under, t);
         }
@@ -870,6 +984,8 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod double;
 
     const SIMPLE: &str = "[preset00]\nfDecay=0.9\nzoom=1.02\nfWaveAlpha=1\nnWaveMode=0\n\
         per_frame_1=wave_r = 0.5 + 0.5*sin(time);\nper_pixel_1=rot = rot + rad*0.1;\n";
@@ -1077,7 +1193,7 @@ mod tests {
         let (gpu, mixer) = (engine.gpu.as_ref().unwrap(), engine.mixer.as_mut().unwrap());
         let mut encoder = mixer.begin(gpu);
         let active = engine.active.as_mut().unwrap();
-        let picture = active.present(gpu, &mut encoder).unwrap();
+        let picture = active.present(gpu, mixer, &mut encoder).unwrap();
         let mut colors = Vec::new();
         mixer.read(gpu, encoder, &picture, &mut colors);
         assert!(colors.iter().all(|c| c[0] > 0.9), "{:?}", &colors[..1]);

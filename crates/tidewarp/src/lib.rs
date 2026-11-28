@@ -48,7 +48,6 @@ mod equations;
 mod gpu;
 #[cfg(feature = "gpu")]
 mod gpu_run;
-#[allow(dead_code)]
 mod milk2;
 mod preset;
 pub mod presets;
