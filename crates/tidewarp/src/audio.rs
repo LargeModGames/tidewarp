@@ -265,7 +265,15 @@ impl Audio {
         }
 
         let dt = dt.max(0.0);
-        self.elapsed += dt;
+        // The averages start at the first frame with sound, so a silent start does not count.
+        if !self.started && energy.iter().any(|e| *e >= SILENCE) {
+            self.short = energy;
+            self.long = energy;
+            self.started = true;
+        }
+        if self.started {
+            self.elapsed += dt;
+        }
         let blend = |seconds: f64| 1.0 - (-dt / seconds).exp();
         // Until it has LONG_SECONDS of history, the long average is the mean of all frames so
         // far, so a loud first frame does not hold the levels down for seconds.
@@ -279,11 +287,6 @@ impl Audio {
             blend(LONG_SECONDS).max(mean),
             blend(ATT_SECONDS),
         );
-        if !self.started {
-            self.short = energy;
-            self.long = energy;
-            self.started = true;
-        }
         let mut ratio = [0.0; 3];
         for band in 0..3 {
             self.short[band] += (energy[band] - self.short[band]) * short;
@@ -437,23 +440,58 @@ mod tests {
         assert!(levels.bass_att < levels.bass, "att should lag behind");
     }
 
+    /// Feeds `count` beats, one every half second (3 loud steps, then 12 at half the
+    /// amplitude), and returns the levels after each step.
+    fn beats(audio: &mut Audio, count: usize, clock: &mut usize) -> Vec<Levels> {
+        let mut levels = Vec::new();
+        for _ in 0..count {
+            for step in 0..15 {
+                let amplitude = if step < 3 { 0.5 } else { 0.25 };
+                feed(audio, 100.0, amplitude, 1, clock);
+                levels.push(audio.levels());
+            }
+        }
+        levels
+    }
+
+    fn mean_bass(levels: &[Levels]) -> f64 {
+        levels.iter().map(|l| l.bass).sum::<f64>() / levels.len() as f64
+    }
+
     #[test]
     fn music_that_starts_on_a_beat_averages_near_one_from_the_first_seconds() {
         let mut audio = Audio::default();
         let mut clock = 0;
-        let mut sum = 0.0;
-        // A beat every half second: 3 loud steps, then 12 at half the amplitude.
-        for beat in 0..6 {
-            for step in 0..15 {
-                let amplitude = if step < 3 { 0.5 } else { 0.25 };
-                feed(&mut audio, 100.0, amplitude, 1, &mut clock);
-                if beat >= 2 {
-                    sum += audio.levels().bass;
-                }
+        let levels = beats(&mut audio, 6, &mut clock);
+        let mean = mean_bass(&levels[30..]);
+        assert!((mean - 1.0).abs() < 0.15, "mean bass = {mean}");
+    }
+
+    #[test]
+    fn music_after_two_seconds_of_silence_averages_near_one() {
+        let mut audio = Audio::default();
+        let mut clock = 0;
+        feed(&mut audio, 100.0, 0.0, 60, &mut clock);
+        let levels = beats(&mut audio, 6, &mut clock);
+        assert!(
+            levels
+                .iter()
+                .all(|l| l.bass.is_finite() && l.bass_att.is_finite())
+        );
+        let mean = mean_bass(&levels[30..]);
+        assert!((mean - 1.0).abs() < 0.15, "mean bass = {mean}");
+    }
+
+    #[test]
+    fn music_after_a_faint_hum_stays_finite_and_capped() {
+        let mut audio = Audio::default();
+        let mut clock = 0;
+        feed(&mut audio, 100.0, 1e-6, 60, &mut clock);
+        for l in beats(&mut audio, 6, &mut clock) {
+            for v in [l.bass, l.mid, l.treb, l.bass_att, l.mid_att, l.treb_att] {
+                assert!(v.is_finite() && (0.0..=MAX_RATIO).contains(&v), "{l:?}");
             }
         }
-        let mean = sum / 60.0;
-        assert!((mean - 1.0).abs() < 0.15, "mean bass = {mean}");
     }
 
     #[test]
