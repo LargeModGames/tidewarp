@@ -115,6 +115,11 @@ pub(crate) struct Gpu {
 impl Gpu {
     /// Opens an adapter and device without a surface (pollster blocks). The seed makes the noise textures.
     pub(crate) fn new(seed: u64) -> Result<Gpu, GpuError> {
+        /// Parallel test runs hung while several threads created devices at once.
+        #[cfg(test)]
+        static CREATING: Mutex<()> = Mutex::new(());
+        #[cfg(test)]
+        let _creating = CREATING.lock().unwrap_or_else(PoisonError::into_inner);
         let instance = wgpu::Instance::default();
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
