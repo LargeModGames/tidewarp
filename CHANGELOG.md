@@ -24,6 +24,9 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   MilkDrop. It was four times as long.
 - `rand(x)` returns a real number from 0 up to `x` rounded down, or up to 1 when that
   is less than 1, as in MilkDrop. It returned an integer.
+- A custom shape that needs more pixels than the shape budget leaves part of the budget
+  to the shapes after it, so they still show. It could use all of it, which left
+  presets such as Nivush - Crazy Diamonds black.
 
 ## [0.3.0] - 2026-11-28
 

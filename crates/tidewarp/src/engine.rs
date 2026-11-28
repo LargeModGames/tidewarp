@@ -33,6 +33,9 @@ pub const STEP_SECONDS: f64 = 1.0 / 60.0;
 const MAX_STEPS_PER_RENDER: u32 = 8;
 /// Custom shapes may test this many times the canvas area in pixels per step, all together.
 const SHAPE_PIXELS_PER_AREA: u64 = 16;
+/// Each custom shape leaves this many times the canvas area of the budget to every shape
+/// after it.
+const SHAPE_FLOOR_PER_AREA: u64 = 1;
 /// Width and height are limited to this many pixels.
 pub const MAX_SIDE: u32 = 4096;
 /// Changes a preset's seed into the seed of the second preset of a double.
@@ -445,8 +448,13 @@ impl Instance {
         // Shapes first, then the custom waves and the built-in wave on top, as MilkDrop draws them.
         let q = *t.code.frame_q();
         let mut pixels = SHAPE_PIXELS_PER_AREA * (w * h) as u64;
-        for shape in t.shapes.iter_mut().flatten() {
-            shape.draw(&mut self.draw, inputs, &q, shared, &mut pixels);
+        let floor = SHAPE_FLOOR_PER_AREA * (w * h) as u64;
+        let shapes = t.shapes.iter().flatten().count() as u64;
+        for (i, shape) in t.shapes.iter_mut().flatten().enumerate() {
+            let mut allowed = pixels.saturating_sub(floor * (shapes - 1 - i as u64));
+            let before = allowed;
+            shape.draw(&mut self.draw, inputs, &q, shared, &mut allowed);
+            pixels -= before - allowed;
         }
         let data = WaveData {
             left: input.left,
@@ -1262,6 +1270,24 @@ mod tests {
             rgba = render(&mut engine, f64::from(frame) / 30.0);
         }
         assert!(rgba.chunks(4).any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0));
+    }
+
+    #[test]
+    fn a_huge_instanced_shape_leaves_pixel_budget_for_the_shapes_after_it() {
+        let text = "[preset00]\nfDecay=0\nfWaveAlpha=0\n\
+            shapecode_0_enabled=1\nshapecode_0_num_inst=1024\nshapecode_0_sides=100\n\
+            shapecode_0_rad=5\nshapecode_0_r=0\nshapecode_0_a=1\n\
+            shapecode_1_enabled=1\nshapecode_1_rad=0.2\nshapecode_1_g=1\nshapecode_1_r=0\n\
+            shapecode_1_a=1\nshapecode_1_r2=0\nshapecode_1_g2=1\nshapecode_1_a2=1\n";
+        let mut engine = engine();
+        let id = engine.load_preset(text).unwrap();
+        engine.switch_to(id, Transition::Cut).unwrap();
+        let mut rgba = Vec::new();
+        for frame in 0..3 {
+            rgba = render(&mut engine, f64::from(frame) / 30.0);
+        }
+        let center = (18 * 64 + 32) * 4;
+        assert!(rgba[center + 1] > 200, "{:?}", &rgba[center..center + 4]);
     }
 
     #[test]
