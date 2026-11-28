@@ -18,6 +18,35 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   encoder and a Sixel encoder with a median-cut palette per frame and tall pixels
   through the aspect ratio, and `fit` for the render size of a cell area.
 
+- MilkDrop 3 double presets: `Engine::load_preset` reads the text of a `.milk2` file
+  and gives one id. Both presets run and mix through the blend pattern of the file, at
+  its progress and direction; the 20 patterns that the MilkDrop 3 preset files use are
+  known, and another name mixes evenly. `textures_needed` lists the textures of both
+  presets. A half that does not load fails the whole double, and the error names it
+  (`preset2/per_frame`). `ParseError::BrokenDouble` reports missing or misplaced
+  `[PRESETn_BEGIN]` and `[PRESETn_END]` lines.
+- `Transition::Pattern` changes presets through a blend pattern, and `BlendPattern`
+  names the patterns (`ALL`, `name`, `from_name`). In `ComfortMode::Photosensitive` it
+  is a cross-fade of at least five seconds.
+- MilkDrop 3 sprites (feature `gpu`): the `[SPRITE1_BEGIN]` blocks of `.milk` and
+  `.milk2` files, with their code, the blend modes 0 to 10, the color key, layer 0 in
+  the preset's own image and higher layers over the finished picture.
+  `textures_needed` lists the sprite images by file stem, and a sprite is drawn once
+  its image is added.
+- The `contact_sheet` and `preset_sweep` examples also read `.milk2` files.
+
+### Changed
+
+- **Breaking:** `Transition` is `#[non_exhaustive]`, so a `match` on it needs a
+  wildcard arm.
+- A GPU engine waits for the GPU once per frame: a blend between two presets is mixed
+  on the GPU before the one readback, where it read back each preset before.
+
+### Fixed
+
+- A `.milk2` file loaded as a preset with almost no settings.
+- A `.milk` file with a sprite block lost the settings after that block.
+
 ## [0.2.1] - 2026-11-27
 
 ### Added

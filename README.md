@@ -1,7 +1,8 @@
 # tidewarp
 
 A music visualizer engine in Rust that plays MilkDrop-format (`.milk`) presets,
-including MilkDrop 2 presets with pixel shaders.
+including MilkDrop 2 presets with pixel shaders and MilkDrop 3 double presets
+(`.milk2`).
 
 tidewarp draws into a pixel buffer that you own. It opens no window, reads no files
 and owns no audio device, so it fits inside a terminal UI, a GUI or a web page.
@@ -55,7 +56,8 @@ let info = engine.render_into(seconds_since_start, &mut rgba, 320 * 4)?;
 
 - The simulation runs at a fixed 60 steps per second, whatever your frame rate.
 - `push_pcm` takes interleaved `f32` samples at any sample rate.
-- `load_preset` takes the text of a `.milk` file. Reading files is up to you.
+- `load_preset` takes the text of a `.milk` file, or of a MilkDrop 3 `.milk2` double
+  preset. Reading files is up to you.
 
 ### Shader presets on the GPU
 
@@ -137,6 +139,41 @@ for name in &added {
 }
 ```
 
+### Double presets, blend patterns and sprites
+
+A MilkDrop 3 `.milk2` file holds two presets and a blend pattern stopped at one point.
+`load_preset` reads it like a `.milk` file and gives one id: both presets run, and the
+pattern decides which of the two each pixel shows. On the GPU the two are mixed before
+the frame is read back, so a double preset costs one readback, like a single one.
+
+The same patterns can change presets:
+
+```rust
+use tidewarp::{BlendPattern, Transition};
+
+engine.switch_to(
+    id,
+    Transition::Pattern {
+        pattern: BlendPattern::Plasma,
+        seconds: 3.0,
+        inward: true,
+    },
+)?;
+```
+
+`BlendPattern::ALL` lists the 20 patterns, and `BlendPattern::from_name` reads the names
+that `.milk2` files use. In `ComfortMode::Photosensitive` a pattern change is a slow
+cross-fade instead.
+
+MilkDrop 3 presets can also draw sprites: images with a place, a size, a blend mode and
+code. A sprite image is a texture like the others: `textures_needed` lists it by its
+file stem (`sprites\Mandala1.png` is `mandala1`), and the sprite is drawn once you have
+added it. Sprites are drawn on the GPU only.
+
+The shapes of the patterns, the sprite blend modes 5 to 10 and the meaning of the
+`Sprite*` keys are worked out from the preset files and the public MilkDrop 3 notes,
+without MilkDrop 3 as a reference, so they can look different from MilkDrop 3.
+
 ### In a terminal
 
 [tidewarp-term](crates/tidewarp-term) encodes the frames for terminals with the Kitty
@@ -158,7 +195,9 @@ tidewarp-term = "0.2"
   with the `FFTAttack` and `FFTDecay` keys.
 - Disk textures by name and the `sampler_rand00` to `sampler_rand15` samplers, from
   images the host adds (feature `gpu`; decoding with feature `textures`).
-- Blends between presets.
+- MilkDrop 3 double presets (`.milk2`) with the 20 blend patterns of its preset files.
+- MilkDrop 3 sprites in `.milk` and `.milk2` files (feature `gpu`).
+- Blends between presets, as a cross-fade or through a blend pattern.
 - `ComfortMode::Off` (the default: presets as written) and
   `ComfortMode::Photosensitive` (slow brightness changes, dimmed peaks, slow blends).
 
