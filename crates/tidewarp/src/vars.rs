@@ -74,7 +74,7 @@ frame_vars! {
     mv_r = 1.0, [];
     mv_g = 1.0, [];
     mv_b = 1.0, [];
-    mv_a = 0.0, [];
+    mv_a = 0.0, ["bmotionvectorson"];
     mv_x = 12.0, ["nmotionvectorsx"];
     mv_y = 9.0, ["nmotionvectorsy"];
     mv_l = 0.9, [];
@@ -182,6 +182,14 @@ mod tests {
         assert_eq!(params.get(V::zoom), 1.05);
         assert_eq!(params.get(V::wave_mode), 3.0);
         assert!(params.on(V::invert));
+    }
+
+    #[test]
+    fn the_old_motion_vectors_switch_sets_their_opacity() {
+        let on = FrameParams::from_preset(&Preset::parse("bMotionVectorsOn=1\n").unwrap());
+        assert_eq!(on.get(V::mv_a), 1.0);
+        let off = FrameParams::from_preset(&Preset::parse("bMotionVectorsOn=0\n").unwrap());
+        assert_eq!(off.get(V::mv_a), 0.0);
     }
 
     #[test]

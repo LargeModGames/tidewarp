@@ -18,6 +18,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   `Error::Gpu` instead of blocking forever.
 - A frame read back from the GPU no longer fails when another thread polls the same
   device.
+- The old `bMotionVectorsOn=1` key shows the motion vectors, as in MilkDrop. A preset
+  that also sets `mv_a` keeps its `mv_a`.
 
 ## [0.3.0] - 2026-11-28
 
