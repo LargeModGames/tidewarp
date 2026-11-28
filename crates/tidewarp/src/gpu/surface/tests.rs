@@ -580,3 +580,17 @@ fn the_readback_waits_for_the_latest_frame_at_most_the_limit() {
         wgpu::PollType::Wait { submission_index: None, timeout: Some(limit) } if limit == READBACK_LIMIT
     ));
 }
+
+#[test]
+fn a_map_callback_that_another_thread_runs_late_still_counts() {
+    let (sender, receiver) = mpsc::channel();
+    let late = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        sender.send(Ok(())).unwrap();
+    });
+    assert!(mapped(&receiver));
+    late.join().unwrap();
+    let (sender, receiver) = mpsc::channel::<Result<(), wgpu::BufferAsyncError>>();
+    drop(sender);
+    assert!(!mapped(&receiver));
+}

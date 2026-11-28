@@ -790,6 +790,12 @@ fn frame_wait() -> wgpu::PollType {
     }
 }
 
+/// Waits at most [`READBACK_LIMIT`] for the map callback, which the poll of another thread can
+/// run after this thread's poll returns; true when the buffer mapped.
+fn mapped(receiver: &mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>) -> bool {
+    matches!(receiver.recv_timeout(READBACK_LIMIT), Ok(Ok(())))
+}
+
 /// Maps `buffer`, waits for it and appends its `width` by `height` RGBA8 pixels to `out`.
 pub(super) fn read_back(
     gpu: &Gpu,
@@ -804,7 +810,7 @@ pub(super) fn read_back(
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
-    if gpu.device.poll(frame_wait()).is_err() || !matches!(receiver.try_recv(), Ok(Ok(()))) {
+    if gpu.device.poll(frame_wait()).is_err() || !mapped(&receiver) {
         return false;
     }
     let read = match slice.get_mapped_range() {
