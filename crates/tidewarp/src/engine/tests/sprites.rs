@@ -28,7 +28,7 @@ fn a_preset_needs_the_images_of_its_sprites_as_textures() {
 }
 
 #[test]
-fn a_sprite_of_a_double_goes_into_both_presets_or_over_their_mix_by_its_layer() {
+fn a_sprite_of_a_double_goes_over_the_mix_or_into_both_presets_by_its_layer() {
     let mut engine = engine();
     let sprites = |layer: u8| {
         let text = double(
@@ -46,8 +46,8 @@ fn a_sprite_of_a_double_goes_into_both_presets_or_over_their_mix_by_its_layer() 
         ]
     };
     let mut sprites = sprites;
-    assert_eq!(sprites(0), [1, 1, 0]);
-    assert_eq!(sprites(1), [0, 0, 1]);
+    assert_eq!(sprites(0), [0, 0, 1]);
+    assert_eq!(sprites(1), [1, 1, 0]);
 }
 
 #[test]
@@ -133,7 +133,7 @@ mod gpu {
         };
         // At scale 1 the square image is 36 pixels: as high as the picture.
         let block = sprite(
-            "SpriteLayer=1\nSpriteBlend=1\n",
+            "SpriteLayer=0\nSpriteBlend=1\n",
             "code_1=sx=0.5; sy=0.5; x=0.25;\n",
         );
         let rgba = play(&mut engine, &format!("{}{block}", flat(0.0, false)), 2);
@@ -152,7 +152,7 @@ mod gpu {
         };
         // SpriteSX -1 takes half from the scale 1 of the code; SpriteX moves it right.
         let block = sprite(
-            "SpriteLayer=1\nSpriteBlend=1\nSpriteSX=-1\nSpriteSY=-1\nSpriteX=0.25\n",
+            "SpriteLayer=0\nSpriteBlend=1\nSpriteSX=-1\nSpriteSY=-1\nSpriteX=0.25\n",
             "",
         );
         let rgba = play(&mut engine, &format!("{}{block}", flat(0.0, false)), 2);
@@ -162,7 +162,7 @@ mod gpu {
     }
 
     #[test]
-    fn layer_0_feeds_the_sprite_back_and_a_higher_layer_does_not() {
+    fn a_higher_layer_feeds_the_sprite_back_and_layer_0_does_not() {
         let Some(mut engine) = engine_with_dot(RED) else {
             return;
         };
@@ -173,9 +173,9 @@ mod gpu {
                 "code_1=sx=0.5; sy=0.5; done=above(frame,0);\n",
             )
         };
-        let deep = play(&mut engine, &format!("{}{}", flat(0.0, true), block(0)), 12);
+        let deep = play(&mut engine, &format!("{}{}", flat(0.0, true), block(1)), 12);
         assert_eq!(at(&deep, 32, 18), [255, 0, 0]);
-        let top = play(&mut engine, &format!("{}{}", flat(0.0, true), block(1)), 12);
+        let top = play(&mut engine, &format!("{}{}", flat(0.0, true), block(0)), 12);
         assert_eq!(at(&top, 32, 18), [0, 0, 0]);
     }
 
@@ -200,7 +200,7 @@ mod gpu {
         ];
         for (mode, alpha, value) in expected {
             let block = sprite(
-                &format!("SpriteLayer=1\nSpriteBlend={mode}\nSpriteAlpha={alpha}\n"),
+                &format!("SpriteLayer=0\nSpriteBlend={mode}\nSpriteAlpha={alpha}\n"),
                 "code_1=sx=4; sy=4;\n",
             );
             let rgba = play(&mut engine, &format!("{}{block}", flat(0.6, false)), 2);
@@ -217,7 +217,7 @@ mod gpu {
             return;
         };
         let block = sprite(
-            "SpriteLayer=1\nSpriteBlend=4\nSpriteColorKey=0x000000\n",
+            "SpriteLayer=0\nSpriteBlend=4\nSpriteColorKey=0x000000\n",
             "",
         );
         let rgba = play(&mut engine, &format!("{}{block}", flat(0.6, false)), 2);
@@ -239,7 +239,7 @@ mod gpu {
         }) else {
             return;
         };
-        let block = sprite("SpriteLayer=1\nSpriteBlend=1\n", "");
+        let block = sprite("SpriteLayer=0\nSpriteBlend=1\n", "");
         let rgba = play(&mut engine, &format!("{}{block}", flat(0.6, false)), 2);
         assert!(rgba.chunks(4).all(|p| p[0].abs_diff(153) <= 2));
     }
@@ -249,7 +249,7 @@ mod gpu {
         let Some(mut engine) = engine_with_dot(RED) else {
             return;
         };
-        let block = sprite("SpriteLayer=1\nSpriteBlend=1\n", "code_1=sx=0.5; sy=0.5;\n");
+        let block = sprite("SpriteLayer=0\nSpriteBlend=1\n", "code_1=sx=0.5; sy=0.5;\n");
         let text = double(&flat(0.2, false), &flat(1.0, false), &block);
         let rgba = play(&mut engine, &text, 2);
         assert_eq!(at(&rgba, 32, 18), [255, 0, 0]);

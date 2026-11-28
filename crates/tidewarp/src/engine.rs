@@ -197,8 +197,8 @@ struct Template {
     settings: Settings,
     /// The texture behind each disk-texture sampler; `None` keeps the grey stand-in.
     picks: Vec<(String, Option<String>)>,
-    /// The sprites of the preset. Layer 0 draws into the preset's own image; higher layers
-    /// draw over its finished picture.
+    /// The sprites of the preset. Layer 0 draws over its finished picture; higher layers
+    /// draw into the preset's own image.
     sprites: Vec<SpriteRuntime>,
     /// The sprites of a double preset that draw over the mix of its two presets.
     over: Vec<SpriteRuntime>,
@@ -469,8 +469,8 @@ impl Instance {
                 };
                 match (over, sprite.def.layer) {
                     (true, _) => self.quads.over.push(quad),
-                    (false, 0) => self.quads.deep.push(quad),
-                    (false, _) => self.quads.top.push(quad),
+                    (false, 0) => self.quads.top.push(quad),
+                    (false, _) => self.quads.deep.push(quad),
                 }
             }
             let step = GpuStep {
@@ -665,15 +665,15 @@ impl Engine {
                 let mut partner = self
                     .compile_template(second, seed ^ SECOND_HALF_SEED)
                     .map_err(|e| e.in_half(2))?;
-                // A sprite of the double as a whole: layer 0 goes into the image of both
-                // presets, a higher layer over their mix.
+                // A sprite of the double as a whole: layer 0 goes over the mix of the two
+                // presets, a higher layer into the image of both.
                 for (index, def) in double.sprites.into_iter().enumerate() {
                     let sprite = SpriteRuntime::compile(def, index + 1)?;
                     if sprite.def.layer == 0 {
+                        template.over.push(sprite);
+                    } else {
                         partner.sprites.push(sprite.clone());
                         template.sprites.push(sprite);
-                    } else {
-                        template.over.push(sprite);
                     }
                 }
                 template.partner = Some(Box::new((partner, double.mix)));

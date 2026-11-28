@@ -15,8 +15,9 @@ pub(crate) const LAST_BLEND: u8 = 10;
 pub(crate) struct SpriteDef {
     /// The file stem of the image in lowercase: the texture name the host adds it under.
     pub(crate) image: String,
-    /// 0 draws into the preset's own image, so the sprite is fed back like waves and
-    /// shapes; higher layers draw over the finished picture.
+    /// 0 draws over the finished picture. A higher layer draws into the preset's own
+    /// image after its waves and shapes, so the next steps feed the sprite back and the
+    /// preset's shaders work on it.
     pub(crate) layer: u8,
     pub(crate) blend: u8,
     pub(crate) alpha: f64,

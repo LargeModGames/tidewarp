@@ -29,8 +29,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   names the patterns (`ALL`, `name`, `from_name`). In `ComfortMode::Photosensitive` it
   is a cross-fade of at least five seconds.
 - MilkDrop 3 sprites (feature `gpu`): the `[SPRITE1_BEGIN]` blocks of `.milk` and
-  `.milk2` files, with their code, the blend modes 0 to 10, the color key, layer 0 in
-  the preset's own image and higher layers over the finished picture.
+  `.milk2` files, with their code, the blend modes 0 to 10, the color key, layer 0 over
+  the finished picture and higher layers in the preset's own image.
   `textures_needed` lists the sprite images by file stem, and a sprite is drawn once
   its image is added.
 - The `contact_sheet` and `preset_sweep` examples also read `.milk2` files.
