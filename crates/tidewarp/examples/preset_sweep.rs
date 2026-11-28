@@ -32,6 +32,8 @@ struct Outcome {
     ms_per_frame: f64,
     luma: f64,
     motion: f64,
+    /// Statements that `load_preset` left out.
+    skipped: usize,
 }
 
 impl Outcome {
@@ -42,6 +44,7 @@ impl Outcome {
             ms_per_frame: 0.0,
             luma: 0.0,
             motion: 0.0,
+            skipped: 0,
         }
     }
 }
@@ -89,9 +92,14 @@ fn main() {
     std::panic::set_hook(Box::new(|_| {}));
     let mut engine = new_engine(&names);
     let mut csv = std::fs::File::create(&out).expect("the CSV file");
-    writeln!(csv, "preset,status,detail,ms_per_frame,luma,motion,seconds").unwrap();
+    writeln!(
+        csv,
+        "preset,status,detail,ms_per_frame,luma,motion,seconds,skipped"
+    )
+    .unwrap();
     let mut groups: BTreeMap<&str, BTreeMap<String, Vec<String>>> = BTreeMap::new();
     let started = Instant::now();
+    let mut skipped = 0;
     for (n, path) in mine.iter().enumerate() {
         let text = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
         let clock = Instant::now();
@@ -111,6 +119,7 @@ fn main() {
                         ms_per_frame: 0.0,
                         luma: 0.0,
                         motion: 0.0,
+                        skipped: 0,
                     }
                 }
             };
@@ -118,16 +127,18 @@ fn main() {
         let detail = outcome.detail.replace([',', '\n', '\r'], " ");
         writeln!(
             csv,
-            "{},{},{},{:.2},{:.1},{:.3},{:.2}",
+            "{},{},{},{:.2},{:.1},{:.3},{:.2},{}",
             name.display().to_string().replace(',', " "),
             outcome.status,
             detail,
             outcome.ms_per_frame,
             outcome.luma,
             outcome.motion,
-            clock.elapsed().as_secs_f64()
+            clock.elapsed().as_secs_f64(),
+            outcome.skipped
         )
         .unwrap();
+        skipped += outcome.skipped;
         if outcome.status != "ok" {
             groups
                 .entry(outcome.status)
@@ -147,9 +158,10 @@ fn main() {
     }
     let failed: usize = groups.values().flat_map(|g| g.values()).map(Vec::len).sum();
     println!(
-        "{} presets, {} not ok, CSV in {}",
+        "{} presets, {} not ok, {} statements skipped, CSV in {}",
         mine.len(),
         failed,
+        skipped,
         out.display()
     );
     for (status, by_detail) in &groups {
@@ -184,6 +196,7 @@ fn play(
         Ok(id) => id,
         Err(e) => return Outcome::failed("load", e),
     };
+    let skipped = engine.skipped(id).len();
     let added = add_textures(engine, id, files);
     let switched = engine.switch_to(id, Transition::Cut);
     for name in &added {
@@ -243,6 +256,7 @@ fn play(
         ms_per_frame,
         luma,
         motion,
+        skipped,
     }
 }
 
