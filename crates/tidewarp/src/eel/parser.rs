@@ -162,11 +162,17 @@ impl Parser {
             Some(op) => {
                 let at = self.offset();
                 self.pos += 1;
-                if !is_assignable(&target) {
+                // MilkDrop compiles `0 = x` and gives the value of `x`.
+                let constant = op.is_none() && matches!(target, Expr::Num(_));
+                if !constant && !is_assignable(&target) {
                     return Err(EelError::new("cannot assign to this expression", at));
                 }
                 let value = self.assignment()?;
-                Expr::Assign(op, Box::new(target), Box::new(value))
+                if constant {
+                    value
+                } else {
+                    Expr::Assign(op, Box::new(target), Box::new(value))
+                }
             }
             None => target,
         };
@@ -496,7 +502,12 @@ mod tests {
         ));
         assert!(matches!(parse("x[2]=1").unwrap(), Expr::Assign(None, _, _)));
         assert!(parse("sin(3)=1").is_err());
-        assert!(parse("1=2").is_err());
+    }
+
+    #[test]
+    fn a_plain_assignment_to_a_number_is_the_value_on_the_right() {
+        assert_eq!(parse("1=2").unwrap(), Expr::Num(2.0));
+        assert!(parse("1+=2").is_err());
     }
 
     #[test]

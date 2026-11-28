@@ -1369,7 +1369,7 @@ mod tests {
             ("per_frame_init_1=q1=1;\nper_frame_init_2=per_frame_1=", 1),
             (
                 "per_frame_1=y=if(equal(frame%20,0), 0 = 0.01*rand(100), y);",
-                1,
+                0,
             ),
             ("per_frame_1=x=bnot(schange) * blank;; * (fastpace);;", 1),
             ("wavecode_1_enabled=1\nwave_1_per_point1=x = (;", 1),

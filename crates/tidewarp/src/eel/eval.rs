@@ -797,6 +797,12 @@ mod tests {
     }
 
     #[test]
+    fn an_assignment_to_a_constant_gives_the_value_on_the_right() {
+        // Measured in MilkDrop 2: this gives 0.37.
+        assert_eq!(value("if(1, 0 = 0.37, 0.9)"), 0.37);
+    }
+
+    #[test]
     fn variables_are_case_insensitive_and_persist() {
         let mut env = Env::new();
         env.run("Billy = 5.3;");
@@ -1005,12 +1011,9 @@ mod tests {
         let salvaged = salvage("a = 1;; * (b);; c = if(1, 0 = 2, 3); d = frob(1); e = 5; f =");
         let mut env = Env::new();
         env.run(&salvaged.kept);
-        assert_eq!((env.var("a"), env.var("e")), (1.0, 5.0));
+        assert_eq!((env.var("a"), env.var("c"), env.var("e")), (1.0, 2.0, 5.0));
         let dropped: Vec<&str> = salvaged.dropped.iter().map(|(t, _)| t.as_str()).collect();
-        assert_eq!(
-            dropped,
-            ["* (b)", "c = if(1, 0 = 2, 3)", "d = frob(1)", "f ="]
-        );
+        assert_eq!(dropped, ["* (b)", "d = frob(1)", "f ="]);
     }
 
     #[test]
