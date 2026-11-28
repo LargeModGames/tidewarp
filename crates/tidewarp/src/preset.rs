@@ -7,7 +7,7 @@ use std::fmt;
 pub(crate) const CUSTOM_SLOTS: usize = 4;
 
 /// Presets larger than this are rejected before parsing.
-const MAX_PRESET_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_PRESET_BYTES: usize = 4 * 1024 * 1024;
 
 /// A parsed preset: numeric settings, equation code and shader text.
 #[derive(Debug, Clone, Default)]
@@ -58,6 +58,9 @@ pub enum ParseError {
     TooLarge,
     /// The text contains no setting and no code.
     Empty,
+    /// A `.milk2` double preset lacks a `[PRESETn_BEGIN]` or `[PRESETn_END]` line, or has
+    /// them out of order.
+    BrokenDouble,
 }
 
 impl fmt::Display for ParseError {
@@ -65,6 +68,10 @@ impl fmt::Display for ParseError {
         match self {
             ParseError::TooLarge => write!(f, "preset is larger than {MAX_PRESET_BYTES} bytes"),
             ParseError::Empty => write!(f, "preset contains no settings and no code"),
+            ParseError::BrokenDouble => write!(
+                f,
+                "double preset lacks a [PRESETn_BEGIN] or [PRESETn_END] line, or has them out of order"
+            ),
         }
     }
 }

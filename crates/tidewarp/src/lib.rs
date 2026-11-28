@@ -31,6 +31,9 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod audio;
+// Until the engine mixes double presets.
+#[allow(dead_code)]
+mod blend;
 mod canvas;
 mod comfort;
 mod composite;
@@ -45,6 +48,8 @@ mod equations;
 mod gpu;
 #[cfg(feature = "gpu")]
 mod gpu_run;
+#[allow(dead_code)]
+mod milk2;
 mod preset;
 pub mod presets;
 mod raster;
