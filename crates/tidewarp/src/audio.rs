@@ -129,6 +129,8 @@ pub(crate) struct Audio {
     long: [f64; 3],
     att: [f64; 3],
     started: bool,
+    /// Seconds analyzed since the first analysis.
+    elapsed: f64,
     levels: Levels,
     fft_db: Vec<f64>,
     fft_levels: Vec<f32>,
@@ -171,6 +173,7 @@ impl Default for Audio {
             long: [0.0; 3],
             att: [1.0; 3],
             started: false,
+            elapsed: 0.0,
             levels: Levels::default(),
             fft_db: vec![f64::NEG_INFINITY; FFT_BINS],
             fft_levels: vec![0.0; FFT_BINS],
@@ -262,10 +265,18 @@ impl Audio {
         }
 
         let dt = dt.max(0.0);
+        self.elapsed += dt;
         let blend = |seconds: f64| 1.0 - (-dt / seconds).exp();
+        // Until it has LONG_SECONDS of history, the long average is the mean of all frames so
+        // far, so a loud first frame does not hold the levels down for seconds.
+        let mean = if self.elapsed > 0.0 {
+            dt / self.elapsed
+        } else {
+            0.0
+        };
         let (short, long, att) = (
             blend(SHORT_SECONDS),
-            blend(LONG_SECONDS),
+            blend(LONG_SECONDS).max(mean),
             blend(ATT_SECONDS),
         );
         if !self.started {
@@ -424,6 +435,25 @@ mod tests {
         let levels = audio.levels();
         assert!(levels.bass > 1.3, "bass = {}", levels.bass);
         assert!(levels.bass_att < levels.bass, "att should lag behind");
+    }
+
+    #[test]
+    fn music_that_starts_on_a_beat_averages_near_one_from_the_first_seconds() {
+        let mut audio = Audio::default();
+        let mut clock = 0;
+        let mut sum = 0.0;
+        // A beat every half second: 3 loud steps, then 12 at half the amplitude.
+        for beat in 0..6 {
+            for step in 0..15 {
+                let amplitude = if step < 3 { 0.5 } else { 0.25 };
+                feed(&mut audio, 100.0, amplitude, 1, &mut clock);
+                if beat >= 2 {
+                    sum += audio.levels().bass;
+                }
+            }
+        }
+        let mean = sum / 60.0;
+        assert!((mean - 1.0).abs() < 0.15, "mean bass = {mean}");
     }
 
     #[test]
