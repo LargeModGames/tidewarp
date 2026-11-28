@@ -121,6 +121,17 @@ impl FrameParams {
         };
     }
 
+    /// The fade per step, from 0 to 1. Above 1 it wraps like an 8-bit color, so 1.975 fades
+    /// like 247 / 255.
+    pub(crate) fn decay(&self) -> f32 {
+        let decay = self.get(V::decay);
+        if decay > 1.0 {
+            ((decay * 255.0) as u64 % 256) as f32 / 255.0
+        } else {
+            decay.max(0.0) as f32
+        }
+    }
+
     /// True when the variable is set to a nonzero value.
     pub(crate) fn on(&self, v: V) -> bool {
         self.get(v) != 0.0
@@ -212,6 +223,17 @@ mod tests {
         params.set(V::gamma, f64::INFINITY);
         assert_eq!(params.get(V::decay), 0.98);
         assert_eq!(params.get(V::gamma), 1.0);
+    }
+
+    #[test]
+    fn decay_above_one_wraps_as_an_8_bit_color() {
+        let mut params = FrameParams::default();
+        params.set(V::decay, 1.975);
+        assert_eq!(params.decay(), 247.0 / 255.0);
+        params.set(V::decay, 1.0);
+        assert_eq!(params.decay(), 1.0);
+        params.set(V::decay, -0.5);
+        assert_eq!(params.decay(), 0.0);
     }
 
     #[test]

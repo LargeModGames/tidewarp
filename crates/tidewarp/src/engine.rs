@@ -507,7 +507,7 @@ impl Instance {
             return shared.fuel == 0;
         }
         std::mem::swap(&mut self.canvas, &mut self.previous);
-        let decay = self.params.get(V::decay).clamp(0.0, 1.0) as f32;
+        let decay = self.params.decay();
         self.mesh.apply(
             &self.previous,
             &mut self.canvas,

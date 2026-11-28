@@ -80,7 +80,7 @@ fn cpu_step(
     draw: &DrawList,
 ) {
     std::mem::swap(canvas, previous);
-    let decay = params.get(V::decay).clamp(0.0, 1.0) as f32;
+    let decay = params.decay();
     mesh.apply(previous, canvas, decay, params.on(V::wrap));
     draw.execute(canvas, previous);
 }

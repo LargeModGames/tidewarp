@@ -688,7 +688,7 @@ fn builtin_comp() -> Program {
 }
 
 fn builtin_warp_uniforms(params: &FrameParams) -> [f32; 4] {
-    let decay = params.get(V::decay).clamp(0.0, 1.0) as f32;
+    let decay = params.decay();
     let bias = if decay < 1.0 { 0.5 / 255.0 } else { 0.0 };
     [decay, bias, flag(params.on(V::wrap)), 0.0]
 }

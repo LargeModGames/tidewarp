@@ -29,6 +29,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   presets such as Nivush - Crazy Diamonds black.
 - A custom shape with a negative `rad` is drawn mirrored through its center, as in
   MilkDrop. It did not show.
+- A `decay` above 1 wraps around like an 8-bit color, as in MilkDrop, so `fDecay=1.5`
+  fades fast. It was held at 1, which kept every trail.
 
 ## [0.3.0] - 2026-11-28
 
