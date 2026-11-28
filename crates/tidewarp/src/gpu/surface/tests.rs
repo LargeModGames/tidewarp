@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::*;
 use crate::canvas::Canvas;
@@ -17,13 +17,16 @@ const WHITE: Paint = Paint {
     additive: false,
 };
 
-/// The shared device, or `None` with a note when the machine has no GPU adapter.
-fn gpu() -> Option<&'static Gpu> {
+/// The shared device with a lock that the test holds to its end, or `None` with a note when
+/// the machine has no GPU adapter. The tests take turns: on a shared device, the poll of
+/// another thread can run the map callback of a readback after this thread's poll returns.
+fn gpu() -> Option<(MutexGuard<'static, ()>, &'static Gpu)> {
     static GPU: OnceLock<Result<Gpu, GpuError>> = OnceLock::new();
+    static TURN: Mutex<()> = Mutex::new(());
     match GPU.get_or_init(|| Gpu::new(7)) {
         Ok(gpu) => {
             eprintln!("GPU test on {}", gpu.adapter_name());
-            Some(gpu)
+            Some((TURN.lock().unwrap_or_else(PoisonError::into_inner), gpu))
         }
         Err(e) => {
             eprintln!("skipping a GPU test: {e}");
@@ -122,7 +125,7 @@ const WHITE_WGSL: &str =
 
 #[test]
 fn a_black_canvas_stays_black() {
-    let Some(gpu) = gpu() else { return };
+    let Some((_turn, gpu)) = gpu() else { return };
     let mut surface = Surface::new(gpu, 40, 30, None, None).unwrap();
     let params = params("zoom=1.1\nrot=0.3\n");
     for _ in 0..3 {
@@ -142,7 +145,7 @@ fn a_black_canvas_stays_black() {
 
 #[test]
 fn decay_fades_dim_pixels_to_black_on_the_8_bit_canvas() {
-    let Some(gpu) = gpu() else { return };
+    let Some((_turn, gpu)) = gpu() else { return };
     let mut list = DrawList::new(8, 8);
     rect(&mut list, [0.0, 0.0, 8.0, 8.0], WHITE);
     let params = params("fDecay=0.97\n");
@@ -159,7 +162,7 @@ fn decay_fades_dim_pixels_to_black_on_the_8_bit_canvas() {
 
 #[test]
 fn the_readback_starts_with_the_top_row() {
-    let Some(gpu) = gpu() else { return };
+    let Some((_turn, gpu)) = gpu() else { return };
     // 37 pixels make a row that the copy has to pad.
     let mut surface = Surface::new(gpu, 37, 9, None, None).unwrap();
     let mut list = DrawList::new(37, 9);
@@ -176,7 +179,7 @@ fn the_readback_starts_with_the_top_row() {
 
 #[test]
 fn simple_draws_match_the_cpu() {
-    let Some(gpu) = gpu() else { return };
+    let Some((_turn, gpu)) = gpu() else { return };
     let (w, h) = (48, 32);
     let params = params("fDecay=1\nbTexWrap=1\n");
     let mesh = Mesh::new(6, 4);
@@ -231,7 +234,7 @@ fn simple_draws_match_the_cpu() {
 
 #[test]
 fn straight_lines_light_the_pixels_the_cpu_lights() {
-    let Some(gpu) = gpu() else { return };
+    let Some((_turn, gpu)) = gpu() else { return };
     let params = params("fDecay=1\n");
     let mut list = DrawList::new(20, 20);
     list.line([0.5, 5.5], [9.5, 5.5], WHITE, WHITE, false);
@@ -248,7 +251,7 @@ fn straight_lines_light_the_pixels_the_cpu_lights() {
 
 #[test]
 fn an_md1_preset_stays_close_to_the_cpu() {
-    let Some(gpu) = gpu() else { return };
+    let Some((_turn, gpu)) = gpu() else { return };
     let (w, h) = (64, 36);
     let preset = Preset::parse("zoom=1.04\nrot=0.2\nfDecay=0.96\nbTexWrap=1\n").unwrap();
     let mut code = PresetCode::compile(&preset).unwrap();
@@ -312,7 +315,7 @@ fn an_md1_preset_stays_close_to_the_cpu() {
 
 #[test]
 fn alpha_and_additive_blending_follow_the_cpu_rules() {
-    let Some(gpu) = gpu() else { return };
+    let Some((_turn, gpu)) = gpu() else { return };
     let mut list = DrawList::new(30, 10);
     let grey = Paint {
         color: [0.5; 3],
@@ -352,7 +355,7 @@ fn alpha_and_additive_blending_follow_the_cpu_rules() {
 
 #[test]
 fn a_program_in_the_wgslift_shape_reads_its_uniform_main_and_noise() {
-    let Some(gpu) = gpu() else { return };
+    let Some((_turn, gpu)) = gpu() else { return };
     let wgsl = "diagnostic(off, derivative_uniformity);
 struct Uniforms { value: vec4<f32>, }
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -394,7 +397,7 @@ fn ps_main(@location(0) uv: vec2<f32>, @location(4) hue_shader: vec3<f32>) -> @l
 
 #[test]
 fn a_warp_program_writes_the_canvas_from_the_previous_one() {
-    let Some(gpu) = gpu() else { return };
+    let Some((_turn, gpu)) = gpu() else { return };
     let wgsl = "struct U { add: vec4<f32>, }
 @group(0) @binding(2) var<uniform> u: U;
 @group(0) @binding(0) var main_texture: texture_2d<f32>;
@@ -436,7 +439,7 @@ fn ps_main(@location(0) uv: vec2<f32>, @location(1) uv_orig: vec2<f32>) -> @loca
 
 #[test]
 fn blur_levels_are_stored_in_their_ranges() {
-    let Some(gpu) = gpu() else { return };
+    let Some((_turn, gpu)) = gpu() else { return };
     let white = program(WHITE_WGSL, None, vec![]);
     let wgsl = "@group(0) @binding(0) var b1: texture_2d<f32>;
 @group(0) @binding(1) var s1: sampler;
@@ -472,7 +475,7 @@ fn ps_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 
 #[test]
 fn resize_keeps_the_image() {
-    let Some(gpu) = gpu() else { return };
+    let Some((_turn, gpu)) = gpu() else { return };
     let mut list = DrawList::new(40, 20);
     rect(&mut list, [0.0, 0.0, 20.0, 20.0], WHITE);
     let params = params("fDecay=1\n");
@@ -490,7 +493,7 @@ fn resize_keeps_the_image() {
 
 #[test]
 fn broken_programs_are_errors_not_panics() {
-    let Some(gpu) = gpu() else { return };
+    let Some((_turn, gpu)) = gpu() else { return };
     let broken = program("this is not wgsl", None, vec![]);
     assert!(Surface::new(gpu, 8, 8, Some(broken), None).is_err());
     let missing_uniform = program(
@@ -523,7 +526,7 @@ fn broken_programs_are_errors_not_panics() {
 
 #[test]
 fn resizing_past_the_device_limit_keeps_the_old_size() {
-    let Some(gpu) = gpu() else { return };
+    let Some((_turn, gpu)) = gpu() else { return };
     let side = gpu.device.limits().max_texture_dimension_2d;
     let params = params("fDecay=1\n");
     let mut surface = Surface::new(gpu, 8, 4, None, None).unwrap();
