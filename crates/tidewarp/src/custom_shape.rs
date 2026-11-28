@@ -185,7 +185,7 @@ fn draw_shape(list: &mut DrawList, v: &[f64; 22], pixels: &mut u64) {
     let (width, height) = (list.width() as f32, list.height() as f32);
     let center = list.to_pixels(get(S::X), get(S::Y));
     // `rad = 1` reaches half of the shorter side, as in MilkDrop.
-    let radius = (get(S::Rad) as f32).max(0.0) * width.min(height) * 0.5;
+    let radius = get(S::Rad) as f32 * width.min(height) * 0.5;
     if !(center[0].is_finite() && center[1].is_finite() && radius.is_finite()) {
         return;
     }
@@ -202,7 +202,7 @@ fn draw_shape(list: &mut DrawList, v: &[f64; 22], pixels: &mut u64) {
     if center_paint.alpha > 0.0 || rim_paint.alpha > 0.0 {
         let textured = get(S::Textured) != 0.0;
         let zoom = (get(S::TexZoom) as f32).abs().max(1e-3);
-        let rad = (get(S::Rad) as f32).max(1e-6);
+        let rad = get(S::Rad) as f32;
         let (sin, cos) = ((get(S::Ang) - get(S::TexAng)) as f32).sin_cos();
         // As measured on MilkDrop 2: the shape shows the previous frame around the
         // screen center, its rim at half the shorter side / tex_zoom whatever its
@@ -309,6 +309,14 @@ mod tests {
         assert!(center[0] > 0.9 && center[2] < 0.1);
         assert!(near_rim[2] > 0.8);
         assert_eq!(canvas.get(2, 2), [0.0; 3]);
+    }
+
+    #[test]
+    fn a_negative_rad_draws_the_shape_point_reflected() {
+        let mut s = shape("shapecode_0_sides=3\nshapecode_0_rad=-0.4\n");
+        let canvas = draw(&mut s, &Canvas::new(100, 100));
+        assert!(canvas.get(35, 50)[0] > 0.0);
+        assert_eq!(canvas.get(65, 50), [0.0; 3]);
     }
 
     #[test]

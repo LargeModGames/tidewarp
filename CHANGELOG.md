@@ -27,6 +27,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - A custom shape that needs more pixels than the shape budget leaves part of the budget
   to the shapes after it, so they still show. It could use all of it, which left
   presets such as Nivush - Crazy Diamonds black.
+- A custom shape with a negative `rad` is drawn mirrored through its center, as in
+  MilkDrop. It did not show.
 
 ## [0.3.0] - 2026-11-28
 
