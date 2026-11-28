@@ -64,7 +64,9 @@ mod waves;
 
 pub use blend::BlendPattern;
 pub use comfort::ComfortMode;
-pub use engine::{Config, Engine, Error, FrameInfo, MAX_SIDE, PresetId, STEP_SECONDS, Transition};
+pub use engine::{
+    Config, Engine, Error, FrameInfo, MAX_SIDE, PresetId, STEP_SECONDS, Skipped, Transition,
+};
 pub use preset::ParseError;
 #[cfg(feature = "textures")]
 pub use texture_folder::TextureFolder;

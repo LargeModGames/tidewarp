@@ -6,7 +6,7 @@ mod eval;
 mod lexer;
 mod parser;
 
-pub(crate) use eval::{Context, Globals, Pool, Program, Rng};
+pub(crate) use eval::{Context, Globals, Pool, Program, Rng, salvage};
 
 /// A syntax error in preset equation code.
 #[derive(Debug, Clone, PartialEq, Eq)]

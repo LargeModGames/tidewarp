@@ -12,6 +12,7 @@ use crate::custom_shape::ShapeRuntime;
 use crate::custom_wave::{WaveData, WaveRuntime};
 use crate::decor::{borders, motion_vectors};
 use crate::draw::{DrawList, Prim};
+use crate::eel::{self, Pool, Program};
 use crate::equations::{CodeError, Inputs, PresetCode, STEP_FUEL, Shared};
 use crate::milk2::{self, Mix};
 use crate::preset::{CUSTOM_SLOTS, Join, MAX_PRESET_BYTES, ParseError, Preset};
@@ -116,7 +117,8 @@ pub struct FrameInfo {
 pub enum Error {
     /// The preset text could not be parsed.
     Parse(ParseError),
-    /// A block of preset code failed to compile.
+    /// A block of preset code failed to compile. [`Engine::load_preset`] leaves out the
+    /// statements that do not compile instead, so it does not return this error.
     Code {
         /// The block, for example `per_frame` or `wave_2_per_point`.
         block: String,
@@ -188,6 +190,18 @@ impl From<CodeError> for Error {
     }
 }
 
+/// A statement that [`Engine::load_preset`] left out because it does not compile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Skipped {
+    /// The block, named as in [`Error::Code`], for example `per_frame` or `preset2/sprite1`.
+    pub block: String,
+    /// The code of the statement.
+    pub text: String,
+    /// What is wrong with it.
+    pub message: String,
+}
+
 /// A loaded preset, compiled and ready to start.
 #[derive(Debug, Clone)]
 struct Template {
@@ -229,6 +243,7 @@ impl Template {
 struct Slot {
     generation: u64,
     template: Option<Template>,
+    skipped: Vec<Skipped>,
 }
 
 /// A running preset with its own feedback image. A double preset is one instance that
@@ -516,6 +531,26 @@ type Compiled = (
     [Option<ShapeRuntime>; CUSTOM_SLOTS],
 );
 
+/// Makes `code` compile: it stays when it compiles, else becomes `direct` when that compiles,
+/// else keeps only its statements that compile and adds the others to `skipped`.
+fn lenient(block: String, code: &mut String, direct: Option<&str>, skipped: &mut Vec<Skipped>) {
+    let compiles = |code: &str| Program::compile(code, &mut Pool::default()).is_ok();
+    if compiles(code) {
+        return;
+    }
+    if let Some(direct) = direct.filter(|direct| compiles(direct)) {
+        *code = direct.to_string();
+        return;
+    }
+    let salvaged = eel::salvage(code);
+    *code = salvaged.kept;
+    skipped.extend(salvaged.dropped.into_iter().map(|(text, error)| Skipped {
+        block: block.clone(),
+        text,
+        message: error.to_string(),
+    }));
+}
+
 fn compile(preset: &Preset) -> Result<Compiled, Error> {
     let code = PresetCode::compile(preset)?;
     let mut waves: [Option<WaveRuntime>; CUSTOM_SLOTS] = Default::default();
@@ -642,7 +677,8 @@ impl Engine {
 
     /// Parses and compiles `.milk` preset text, or the text of a MilkDrop 3 `.milk2` double
     /// preset, which plays as one preset: its two presets run together and mix through its
-    /// blend pattern. Reading the file is up to the host.
+    /// blend pattern. Reading the file is up to the host. A statement that does not compile
+    /// is left out, so the rest of its block still runs; [`Engine::skipped`] lists them.
     pub fn load_preset(&mut self, text: &str) -> Result<PresetId, Error> {
         // Before anything reads the text, so sprite blocks cannot carry a preset past it.
         if text.len() > MAX_PRESET_BYTES {
@@ -658,16 +694,17 @@ impl Engine {
             generation: self.templates.get(slot).map_or(0, |s| s.generation),
         };
         let seed = self.preset_seed(id);
+        let mut skipped = Vec::new();
         let template = match milk2::split(text) {
-            None => self.compile_template(text, seed)?,
+            None => self.compile_template(text, seed, "", &mut skipped)?,
             Some(double) => {
                 let double = double?;
                 let [first, second] = double.halves;
                 let mut template = self
-                    .compile_template(first, seed)
+                    .compile_template(first, seed, "preset1/", &mut skipped)
                     .map_err(|e| e.in_half(1))?;
                 let mut partner = self
-                    .compile_template(second, seed ^ SECOND_HALF_SEED)
+                    .compile_template(second, seed ^ SECOND_HALF_SEED, "preset2/", &mut skipped)
                     .map_err(|e| e.in_half(2))?;
                 // A sprite of the double as a whole: layer 0 goes over the mix of the two
                 // presets, a higher layer into the image of both.
@@ -688,14 +725,22 @@ impl Engine {
             self.templates.push(Slot::default());
         }
         self.templates[slot].template = Some(template);
+        self.templates[slot].skipped = skipped;
         Ok(id)
     }
 
-    /// Parses and compiles one preset; `seed` makes its random texture picks.
-    fn compile_template(&self, text: &str, seed: u64) -> Result<Template, Error> {
+    /// Parses and compiles one preset; `seed` makes its random texture picks. The statements
+    /// it leaves out go to `skipped`, with `half` before their block names.
+    fn compile_template(
+        &self,
+        text: &str,
+        seed: u64,
+        half: &str,
+        skipped: &mut Vec<Skipped>,
+    ) -> Result<Template, Error> {
         let (text, sprites) = sprite::take(text);
         let text = text.as_ref();
-        let preset = Preset::parse(text)?;
+        let mut preset = Preset::parse(text)?;
         let settings = Settings::from_preset(&preset);
         let scanned = || textures::sampled(&[&preset.warp_shader, &preset.comp_shader]);
         #[cfg(feature = "gpu")]
@@ -715,13 +760,11 @@ impl Engine {
         if settings.has_shaders && !self.config.allow_shader_presets && !self.on_gpu() {
             return Err(Error::NeedsShaders);
         }
-        let (code, waves, shapes) = match compile(&preset) {
-            Ok(compiled) => compiled,
-            Err(first) => Preset::parse_with(text, Join::Direct)
-                .ok()
-                .and_then(|direct| compile(&direct).ok())
-                .ok_or(first)?,
-        };
+        let mut direct = Preset::parse_with(text, Join::Direct)?;
+        for ((block, code), (_, direct)) in preset.code_mut().into_iter().zip(direct.code_mut()) {
+            lenient(format!("{half}{block}"), code, Some(direct), skipped);
+        }
+        let (code, waves, shapes) = compile(&preset)?;
         let picks = textures::pick(&samplers, &self.texture_names, seed);
         let sprites = sprites
             .into_iter()
@@ -990,8 +1033,18 @@ impl Engine {
     pub fn unload_preset(&mut self, id: PresetId) -> Result<(), Error> {
         let slot = self.slot(id).ok_or(Error::UnknownPreset)?;
         slot.template = None;
+        slot.skipped = Vec::new();
         slot.generation += 1;
         Ok(())
+    }
+
+    /// The statements that [`Engine::load_preset`] left out of a loaded preset, in file
+    /// order; empty for an unknown id.
+    pub fn skipped(&self, id: PresetId) -> &[Skipped] {
+        self.templates
+            .get(id.slot)
+            .filter(|s| s.generation == id.generation && s.template.is_some())
+            .map_or(&[], |s| &s.skipped)
     }
 
     /// The preset that is playing, or fading in, now.
@@ -1256,16 +1309,71 @@ mod tests {
         assert_eq!(run(), run());
     }
 
+    /// The block and code of each statement that loading `text` leaves out.
+    fn skips(text: &str) -> Vec<(String, String)> {
+        let mut engine = engine();
+        let id = engine.load_preset(text).unwrap();
+        let skipped = engine.skipped(id);
+        skipped
+            .iter()
+            .map(|s| (s.block.clone(), s.text.clone()))
+            .collect()
+    }
+
     #[test]
-    fn a_preset_that_splits_a_name_over_two_lines_still_loads() {
+    fn a_preset_that_splits_a_name_over_two_lines_loads_without_a_skip() {
         let split = "[preset00]\nper_frame_1=wave_r = 0.5 + 0.5*sin(ti\nper_frame_2=me);\n";
-        assert!(engine().load_preset(split).is_ok());
+        assert!(skips(split).is_empty());
         let commented = split.replace("per_frame_2=", "per_frame_2=\\\\note\nper_frame_3=");
-        assert!(engine().load_preset(&commented).is_ok());
-        assert!(
-            engine()
-                .load_preset("[preset00]\nper_frame_1=wave_r = (;\n")
-                .is_err()
+        assert!(skips(&commented).is_empty());
+        let elsewhere = format!("{split}per_pixel_1=zoom = (;\n");
+        assert_eq!(
+            skips(&elsewhere),
+            [("per_pixel".to_string(), "zoom = (;".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_preset_with_slips_in_its_code_loads_and_skips_only_the_bad_statements() {
+        for (code, count) in [
+            ("per_pixel_1=q2=below(rad,.-53);", 0),
+            ("per_pixel_1=zoom=zoom+.10*sin(rad+.+15.15);", 0),
+            (
+                "shapecode_0_enabled=1\nshape_0_per_frame1=additive=above(sin(time*200),0.99l);",
+                0,
+            ),
+            (
+                "shapecode_0_enabled=1\nshape_0_per_frame1=x=if(_aboeq(rand(2),1),1,-1);",
+                0,
+            ),
+            (
+                "per_pixel_1=zoom=1.01;\nper_pixel_2=\\\\rot=sin(rot*10);",
+                0,
+            ),
+            (
+                "per_frame_1=gamma=1 + bass*bass_att\nper_frame_2=zoom=1.01;",
+                0,
+            ),
+            ("per_frame_1=zoom = 1.01 @ 2;\nper_frame_2=rot = 0.1;", 1),
+            ("per_frame_1=x = sin(1;\nper_frame_2=zoom=1.01;", 1),
+            ("per_frame_init_1=q1=1;\nper_frame_init_2=per_frame_1=", 1),
+            (
+                "per_frame_1=y=if(equal(frame%20,0), 0 = 0.01*rand(100), y);",
+                1,
+            ),
+            ("per_frame_1=x=bnot(schange) * blank;; * (fastpace);;", 1),
+            ("wavecode_1_enabled=1\nwave_1_per_point1=x = (;", 1),
+            ("wavecode_2_enabled=0\nwave_2_per_point1=x = (;", 0),
+        ] {
+            assert_eq!(
+                skips(&format!("[preset00]\n{code}\n")).len(),
+                count,
+                "{code}"
+            );
+        }
+        assert_eq!(
+            skips("wavecode_1_enabled=1\nwave_1_per_point1=x = (;\n"),
+            [("wave_1_per_point".to_string(), "x = (;".to_string())]
         );
     }
 
@@ -1477,10 +1585,6 @@ mod tests {
             engine.load_preset("").unwrap_err(),
             Error::Parse(ParseError::Empty)
         );
-        let err = engine
-            .load_preset("wavecode_1_enabled=1\nwave_1_per_point1=x = (;\n")
-            .unwrap_err();
-        assert!(matches!(err, Error::Code { ref block, .. } if block == "wave_1_per_point"));
         assert_eq!(
             engine
                 .switch_to(

@@ -60,23 +60,12 @@ fn at_progress_0_and_1_a_double_shows_one_of_its_presets_alone() {
 }
 
 #[test]
-fn a_broken_double_and_a_bad_half_fail_to_load_and_name_the_half() {
+fn a_broken_double_fails_to_load_and_a_bad_statement_is_skipped_by_its_half() {
     let mut engine = engine();
     let unfinished = double("", SIMPLE, OTHER).replace("[PRESET2_END]\n", "");
     assert_eq!(
         engine.load_preset(&unfinished).unwrap_err(),
         Error::Parse(ParseError::BrokenDouble)
-    );
-    let bad = "[preset00]\nper_frame_1=zoom = (;\n";
-    let err = engine.load_preset(&double("", SIMPLE, bad)).unwrap_err();
-    assert!(
-        matches!(err, Error::Code { ref block, .. } if block == "preset2/per_frame"),
-        "{err}"
-    );
-    let err = engine.load_preset(&double("", bad, SIMPLE)).unwrap_err();
-    assert!(
-        matches!(err, Error::Code { ref block, .. } if block == "preset1/per_frame"),
-        "{err}"
     );
     let empty = double("", SIMPLE, "");
     assert_eq!(
@@ -84,6 +73,16 @@ fn a_broken_double_and_a_bad_half_fail_to_load_and_name_the_half() {
         Error::Parse(ParseError::Empty)
     );
     assert!(engine.templates.iter().all(|slot| slot.template.is_none()));
+    let bad = "[preset00]\nper_frame_1=zoom = (;\n";
+    for (text, block) in [
+        (double("", SIMPLE, bad), "preset2/per_frame"),
+        (double("", bad, SIMPLE), "preset1/per_frame"),
+    ] {
+        let id = engine.load_preset(&text).unwrap();
+        let skipped = engine.skipped(id);
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].block, block);
+    }
 }
 
 #[test]

@@ -1,9 +1,11 @@
 //! Compiles EEL syntax trees against a variable pool and evaluates them.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use super::EelError;
-use super::parser::{BinOp, Expr, parse};
+use super::lexer::{Token, tokenize};
+use super::parser::{BinOp, Expr, parse, parse_tokens};
 
 /// `==` and `!=` treat values closer than this as equal, as EEL2 documents.
 const EQUAL_EPSILON: f64 = 0.00001;
@@ -208,6 +210,78 @@ impl Program {
     pub(crate) fn run(&self, ctx: &mut Context<'_>) -> f64 {
         eval(&self.root, ctx)
     }
+}
+
+/// What [`salvage`] keeps of a code block, and each part it leaves out with its error.
+pub(crate) struct Salvaged {
+    pub(crate) kept: String,
+    pub(crate) dropped: Vec<(String, EelError)>,
+}
+
+/// Keeps the top-level statements of `source` that compile on their own. A statement that
+/// does not compile is tried again one source line at a time. Each token is parsed at most
+/// twice, so the work grows linearly with the size of `source`.
+pub(crate) fn salvage(source: &str) -> Salvaged {
+    let tokens = tokenize(source);
+    // A part runs up to the next token, so the comments in it are whole.
+    let end = |part: &Range<usize>| tokens.get(part.end).map_or(source.len(), |(_, at)| *at);
+    let text = |part: &Range<usize>| &source[tokens[part.start].1..end(part)];
+    let check = |part: &Range<usize>| {
+        let expr = parse_tokens(tokens[part.clone()].to_vec(), end(part))?;
+        lower(&expr, &mut Pool::default()).map(drop)
+    };
+    let mut kept = Vec::new();
+    let mut dropped = Vec::new();
+    for statement in statements(&tokens) {
+        if check(&statement).is_ok() {
+            kept.push(text(&statement));
+            continue;
+        }
+        for line in lines(source, &tokens, statement) {
+            match check(&line) {
+                Ok(()) => kept.push(text(&line)),
+                Err(error) => dropped.push((text(&line).trim().to_string(), error)),
+            }
+        }
+    }
+    Salvaged {
+        kept: kept.join(";\n"),
+        dropped,
+    }
+}
+
+/// The token ranges between the `;` that are not inside brackets.
+fn statements(tokens: &[(Token, usize)]) -> Vec<Range<usize>> {
+    let mut parts = Vec::new();
+    let (mut start, mut depth) = (0, 0usize);
+    for (i, (token, _)) in tokens.iter().enumerate() {
+        match token {
+            Token::Op("(" | "[") => depth += 1,
+            Token::Op(")" | "]") => depth = depth.saturating_sub(1),
+            Token::Op(";") if depth == 0 => {
+                parts.push(start..i);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(start..tokens.len());
+    parts.retain(|part| !part.is_empty());
+    parts
+}
+
+/// The tokens of `part` split where a line break comes between two of them.
+fn lines(source: &str, tokens: &[(Token, usize)], part: Range<usize>) -> Vec<Range<usize>> {
+    let mut parts = Vec::new();
+    let mut start = part.start;
+    for i in part.start + 1..part.end {
+        if source[tokens[i - 1].1..tokens[i].1].contains('\n') {
+            parts.push(start..i);
+            start = i;
+        }
+    }
+    parts.push(start..part.end);
+    parts
 }
 
 fn register_index(name: &str) -> Option<usize> {
@@ -924,5 +998,45 @@ mod tests {
         ] {
             assert_eq!(env.run(source), expected, "{source}");
         }
+    }
+
+    #[test]
+    fn salvage_keeps_the_statements_that_compile() {
+        let salvaged = salvage("a = 1;; * (b);; c = if(1, 0 = 2, 3); d = frob(1); e = 5; f =");
+        let mut env = Env::new();
+        env.run(&salvaged.kept);
+        assert_eq!((env.var("a"), env.var("e")), (1.0, 5.0));
+        let dropped: Vec<&str> = salvaged.dropped.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(
+            dropped,
+            ["* (b)", "c = if(1, 0 = 2, 3)", "d = frob(1)", "f ="]
+        );
+    }
+
+    #[test]
+    fn a_statement_that_does_not_compile_is_tried_again_line_by_line() {
+        for source in [
+            "a = 3\nb = 3\n)",
+            "x = (1;\na = 3;\nb = 3",
+            "a = 3 // # in a comment\n; x = 1 # 2;\nb = 3",
+            "a = 3 // keeps its line break\n)\nb = 3",
+        ] {
+            let salvaged = salvage(source);
+            let mut env = Env::new();
+            env.run(&salvaged.kept);
+            assert_eq!((env.var("a"), env.var("b")), (3.0, 3.0), "{source}");
+            assert_eq!(salvaged.dropped.len(), 1, "{source}");
+        }
+    }
+
+    #[test]
+    fn salvage_of_hostile_input_takes_linear_time() {
+        let start = std::time::Instant::now();
+        let salvaged = salvage(&"a=(\n".repeat(200_000));
+        assert_eq!(
+            (salvaged.kept.as_str(), salvaged.dropped.len()),
+            ("", 200_000)
+        );
+        assert!(start.elapsed().as_secs() < 5);
     }
 }

@@ -208,6 +208,29 @@ impl Preset {
             .unwrap_or(default)
     }
 
+    /// The code blocks that run, with the names that compile errors give them.
+    pub(crate) fn code_mut(&mut self) -> Vec<(String, &mut String)> {
+        let mut blocks = vec![
+            ("per_frame_init".to_string(), &mut self.init),
+            ("per_frame".to_string(), &mut self.per_frame),
+            ("per_pixel".to_string(), &mut self.per_vertex),
+        ];
+        for (i, wave) in self.waves.iter_mut().enumerate() {
+            if wave.value("enabled", 0.0) != 0.0 {
+                blocks.push((format!("wave_{i}_init"), &mut wave.init));
+                blocks.push((format!("wave_{i}_per_frame"), &mut wave.per_frame));
+                blocks.push((format!("wave_{i}_per_point"), &mut wave.per_point));
+            }
+        }
+        for (i, shape) in self.shapes.iter_mut().enumerate() {
+            if shape.value("enabled", 0.0) != 0.0 {
+                blocks.push((format!("shape_{i}_init"), &mut shape.init));
+                blocks.push((format!("shape_{i}_per_frame"), &mut shape.per_frame));
+            }
+        }
+        blocks
+    }
+
     fn block_text(&mut self, block: Block) -> &mut String {
         match block {
             Block::Init => &mut self.init,
