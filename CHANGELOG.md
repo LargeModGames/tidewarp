@@ -58,6 +58,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - A `.milk` file with a sprite block lost the settings after that block.
 - A negative `zoom` mirrors the image through the centre, as `zoom=-1` presets expect,
   instead of clamping it to almost zero.
+- `bass`, `mid` and `treb` average near 1 from the first seconds. Music that started on
+  a beat held them near 0.4 for seconds, so presets that add up `bass` went the wrong way.
 
 ## [0.2.1] - 2026-11-27
 
