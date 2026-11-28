@@ -572,3 +572,11 @@ fn grid_inputs_follow_the_per_vertex_equations() {
     let later = hue([0.0, 0.0], 1.0);
     assert!((0..3).all(|k| (later[k] - a[k]).abs() < 0.2));
 }
+
+#[test]
+fn the_readback_waits_for_the_latest_frame_at_most_the_limit() {
+    assert!(matches!(
+        frame_wait(),
+        wgpu::PollType::Wait { submission_index: None, timeout: Some(limit) } if limit == READBACK_LIMIT
+    ));
+}

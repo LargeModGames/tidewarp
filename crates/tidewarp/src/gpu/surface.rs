@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc;
+use std::time::Duration;
 
 use super::draw::{self, Batch, DrawVertex};
 use super::mix::Picture;
@@ -22,6 +23,8 @@ const BLUR_SIGMA: [f32; 3] = [1.82, 3.48, 3.15];
 /// Cells of the grid the composite shader is drawn over.
 const COMP_CELLS: (usize, usize) = (32, 24);
 const BLUR_LEVELS: usize = 3;
+/// The longest wait for the GPU to finish a frame before its readback fails.
+const READBACK_LIMIT: Duration = Duration::from_secs(2);
 const GRID_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
     0 => Float32x2, 1 => Float32x2, 2 => Float32, 3 => Float32, 4 => Float32x3
 ];
@@ -779,6 +782,14 @@ pub(super) fn render_pass<'e>(
     })
 }
 
+/// Waits for the most recent submission, at most [`READBACK_LIMIT`].
+fn frame_wait() -> wgpu::PollType {
+    wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(READBACK_LIMIT),
+    }
+}
+
 /// Maps `buffer`, waits for it and appends its `width` by `height` RGBA8 pixels to `out`.
 pub(super) fn read_back(
     gpu: &Gpu,
@@ -793,12 +804,7 @@ pub(super) fn read_back(
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
-    if gpu
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .is_err()
-        || !matches!(receiver.try_recv(), Ok(Ok(())))
-    {
+    if gpu.device.poll(frame_wait()).is_err() || !matches!(receiver.try_recv(), Ok(Ok(()))) {
         return false;
     }
     let read = match slice.get_mapped_range() {
