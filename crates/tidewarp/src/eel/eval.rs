@@ -357,6 +357,23 @@ fn lower_call(name: &str, args: &[Expr], pool: &mut Pool) -> Result<Node, EelErr
             Box::new(lower(&args[1], pool)?),
         ));
     }
+    let compare = match name {
+        "_above" => Some(BinOp::Gt),
+        "_below" => Some(BinOp::Lt),
+        "_aboeq" => Some(BinOp::Ge),
+        "_beleq" => Some(BinOp::Le),
+        "_equal" => Some(BinOp::Eq),
+        "_noteq" => Some(BinOp::Ne),
+        _ => None,
+    };
+    if let Some(op) = compare {
+        arity(2)?;
+        return Ok(Node::Binary(
+            op,
+            Box::new(lower(&args[0], pool)?),
+            Box::new(lower(&args[1], pool)?),
+        ));
+    }
     let lowered = |pool: &mut Pool| {
         args.iter()
             .map(|a| lower(a, pool))
@@ -894,5 +911,18 @@ mod tests {
                 .is_empty()
         );
         assert!(!Program::compile("a = 1", &mut pool).unwrap().is_empty());
+    }
+
+    #[test]
+    fn underscore_comparison_names_compare() {
+        let mut env = Env::new();
+        for (source, expected) in [
+            ("_aboeq(2, 2) + _aboeq(1, 2)", 1.0),
+            ("_beleq(2, 2) + _beleq(3, 2)", 1.0),
+            ("_above(3, 2) + _below(3, 2)", 1.0),
+            ("_equal(2, 2) + _noteq(2, 2)", 1.0),
+        ] {
+            assert_eq!(env.run(source), expected, "{source}");
+        }
     }
 }
