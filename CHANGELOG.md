@@ -20,6 +20,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   device.
 - The old `bMotionVectorsOn=1` key shows the motion vectors, as in MilkDrop. A preset
   that also sets `mv_a` keeps its `mv_a`.
+- A motion vector with `mv_l = 1` reaches where its point was one frame before, as in
+  MilkDrop. It was four times as long.
 
 ## [0.3.0] - 2026-11-28
 

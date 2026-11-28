@@ -5,9 +5,6 @@ use crate::raster::Paint;
 use crate::vars::{FrameParams, V};
 use crate::warp::Mesh;
 
-/// A motion vector shows this many steps of motion when `mv_l = 1`.
-const VECTOR_STEPS: f64 = 4.0;
-
 fn paint(params: &FrameParams, channels: [V; 4]) -> Paint {
     let [r, g, b, a] = channels.map(|v| params.get(v).clamp(0.0, 1.0) as f32);
     Paint {
@@ -45,7 +42,8 @@ pub(crate) fn motion_vectors(list: &mut DrawList, params: &FrameParams, mesh: &M
     if paint.alpha <= 0.0 || cols == 0 || rows == 0 {
         return;
     }
-    let length = params.get(V::mv_l).clamp(0.0, 5.0) * VECTOR_STEPS;
+    // A trail length of 1 reaches exactly where the point was one frame ago.
+    let length = params.get(V::mv_l).clamp(0.0, 5.0);
     let (w, h) = (list.width() as f64, list.height() as f64);
     for row in 0..rows {
         for col in 0..cols {
@@ -121,8 +119,24 @@ mod tests {
             }
         }
         let canvas = drawn(100, 100, |list| motion_vectors(list, &p, &mesh));
-        assert!(canvas.get(40, 50)[0] > 0.0);
+        assert!(canvas.get(47, 50)[0] > 0.0);
         assert_eq!(canvas.get(60, 50), [0.0; 3]);
+    }
+
+    #[test]
+    fn a_trail_length_of_one_spans_one_frame_of_motion() {
+        let p = params("mv_a=1\nnMotionVectorsX=1\nnMotionVectorsY=1\nmv_l=1\n");
+        let mut mesh = Mesh::new(4, 4);
+        mesh.reset();
+        for row in 0..=4 {
+            for col in 0..=4 {
+                let [x, y] = mesh.position(col, row);
+                mesh.set_source(col, row, [x - 0.05, y]);
+            }
+        }
+        let canvas = drawn(100, 100, |list| motion_vectors(list, &p, &mesh));
+        assert!(canvas.get(46, 50)[0] > 0.0);
+        assert_eq!(canvas.get(42, 50), [0.0; 3]);
     }
 
     #[test]
