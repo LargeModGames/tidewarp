@@ -574,23 +574,32 @@ fn grid_inputs_follow_the_per_vertex_equations() {
 }
 
 #[test]
-fn the_readback_waits_for_the_latest_frame_at_most_the_limit() {
-    assert!(matches!(
-        frame_wait(),
-        wgpu::PollType::Wait { submission_index: None, timeout: Some(limit) } if limit == READBACK_LIMIT
-    ));
+fn the_readback_waits_for_the_latest_frame_only_until_the_deadline() {
+    let timeout = |deadline| match frame_wait(deadline) {
+        wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(timeout),
+        } => timeout,
+        other => panic!("{other:?}"),
+    };
+    let now = Instant::now();
+    assert!(timeout(now + READBACK_LIMIT) <= READBACK_LIMIT);
+    assert_eq!(timeout(now), Duration::ZERO);
 }
 
 #[test]
-fn a_map_callback_that_another_thread_runs_late_still_counts() {
+fn a_map_callback_that_another_thread_runs_late_still_counts_before_the_deadline() {
+    let deadline = || Instant::now() + READBACK_LIMIT;
     let (sender, receiver) = mpsc::channel();
     let late = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(50));
         sender.send(Ok(())).unwrap();
     });
-    assert!(mapped(&receiver));
+    assert!(mapped(&receiver, deadline()));
     late.join().unwrap();
+    let (_sender, receiver) = mpsc::channel::<Result<(), wgpu::BufferAsyncError>>();
+    assert!(!mapped(&receiver, Instant::now()));
     let (sender, receiver) = mpsc::channel::<Result<(), wgpu::BufferAsyncError>>();
     drop(sender);
-    assert!(!mapped(&receiver));
+    assert!(!mapped(&receiver, deadline()));
 }

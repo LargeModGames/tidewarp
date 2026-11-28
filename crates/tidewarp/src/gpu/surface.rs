@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::draw::{self, Batch, DrawVertex};
 use super::mix::Picture;
@@ -23,7 +23,7 @@ const BLUR_SIGMA: [f32; 3] = [1.82, 3.48, 3.15];
 /// Cells of the grid the composite shader is drawn over.
 const COMP_CELLS: (usize, usize) = (32, 24);
 const BLUR_LEVELS: usize = 3;
-/// The longest wait for the GPU to finish a frame before its readback fails.
+/// The longest a readback waits for the GPU to finish the frame and map it.
 const READBACK_LIMIT: Duration = Duration::from_secs(2);
 const GRID_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
     0 => Float32x2, 1 => Float32x2, 2 => Float32, 3 => Float32, 4 => Float32x3
@@ -782,18 +782,22 @@ pub(super) fn render_pass<'e>(
     })
 }
 
-/// Waits for the most recent submission, at most [`READBACK_LIMIT`].
-fn frame_wait() -> wgpu::PollType {
+/// Waits for the most recent submission until `deadline`.
+fn frame_wait(deadline: Instant) -> wgpu::PollType {
     wgpu::PollType::Wait {
         submission_index: None,
-        timeout: Some(READBACK_LIMIT),
+        timeout: Some(deadline.saturating_duration_since(Instant::now())),
     }
 }
 
-/// Waits at most [`READBACK_LIMIT`] for the map callback, which the poll of another thread can
-/// run after this thread's poll returns; true when the buffer mapped.
-fn mapped(receiver: &mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>) -> bool {
-    matches!(receiver.recv_timeout(READBACK_LIMIT), Ok(Ok(())))
+/// Waits until `deadline` for the map callback, which the poll of another thread can run
+/// after this thread's poll returns; true when the buffer mapped.
+fn mapped(
+    receiver: &mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    deadline: Instant,
+) -> bool {
+    let left = deadline.saturating_duration_since(Instant::now());
+    matches!(receiver.recv_timeout(left), Ok(Ok(())))
 }
 
 /// Maps `buffer`, waits for it and appends its `width` by `height` RGBA8 pixels to `out`.
@@ -805,12 +809,13 @@ pub(super) fn read_back(
     row_bytes: usize,
     out: &mut Vec<Rgb>,
 ) -> bool {
+    let deadline = Instant::now() + READBACK_LIMIT;
     let slice = buffer.slice(..);
     let (sender, receiver) = mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
-    if gpu.device.poll(frame_wait()).is_err() || !mapped(&receiver) {
+    if gpu.device.poll(frame_wait(deadline)).is_err() || !mapped(&receiver, deadline) {
         return false;
     }
     let read = match slice.get_mapped_range() {
