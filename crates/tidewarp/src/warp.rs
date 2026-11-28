@@ -141,7 +141,8 @@ fn source_point(p: [f64; 2], rad: f64, m: Motion, clock: WarpClock, aspect: [f64
         .max(0.05)
         .powf((m.zoomexp - 1.0).clamp(-4.0, 4.0))
         .min(MAX_ZOOM_CURVE);
-    let zoom = m.zoom.max(1e-6).powf(curve);
+    // A negative zoom mirrors the image through the center, so only the magnitude has a floor.
+    let zoom = m.zoom.signum() * m.zoom.abs().max(1e-6).powf(curve);
     u /= zoom;
     v /= zoom;
     if m.sx.abs() > 1e-9 {
@@ -224,6 +225,16 @@ mod tests {
         };
         let s = source_point([0.9, 0.5], 0.5, m, CLOCK, [1.0, 1.0]);
         assert!((s[0] - (0.5 + 0.4 / 1.1)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn negative_zoom_mirrors_through_the_center() {
+        let m = Motion {
+            zoom: -1.0,
+            ..still()
+        };
+        let s = source_point([0.9, 0.3], 0.5, m, CLOCK, [16.0 / 9.0, 1.0]);
+        assert!(close(s, [0.1, 0.7]), "{s:?}");
     }
 
     #[test]
