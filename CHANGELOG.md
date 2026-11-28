@@ -12,6 +12,13 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   preset is judged the same whatever ran before it, at a size where effects measured in
   pixels look as they do in MilkDrop.
 
+### Fixed
+
+- A GPU frame that does not finish within two seconds makes `render_into` return
+  `Error::Gpu` instead of blocking forever.
+- A frame read back from the GPU no longer fails when another thread polls the same
+  device.
+
 ## [0.3.0] - 2026-11-28
 
 ### Added
