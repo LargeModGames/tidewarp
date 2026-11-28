@@ -15,13 +15,14 @@ use crate::draw::{DrawList, Prim};
 use crate::equations::{CodeError, Inputs, PresetCode, STEP_FUEL, Shared};
 use crate::milk2::{self, Mix};
 use crate::preset::{CUSTOM_SLOTS, Join, ParseError, Preset};
+use crate::sprite::{self, SpriteRuntime};
 use crate::textures::{self, Stored, TextureImage};
 use crate::vars::{FrameParams, Settings, V};
 use crate::warp::{Mesh, WarpClock};
 use crate::waves::{WaveInput, draw_builtin};
 #[cfg(feature = "gpu")]
 use crate::{
-    gpu::{Gpu, Mixer, Picture},
+    gpu::{Gpu, Mixer, Picture, SpriteQuad},
     gpu_run::{GpuRun, GpuStep, Shaders},
 };
 
@@ -196,6 +197,11 @@ struct Template {
     settings: Settings,
     /// The texture behind each disk-texture sampler; `None` keeps the grey stand-in.
     picks: Vec<(String, Option<String>)>,
+    /// The sprites of the preset. Layer 0 draws into the preset's own image; higher layers
+    /// draw over its finished picture.
+    sprites: Vec<SpriteRuntime>,
+    /// The sprites of a double preset that draw over the mix of its two presets.
+    over: Vec<SpriteRuntime>,
     /// The second preset of a double preset, and how the two mix.
     partner: Option<Box<(Template, Mix)>>,
     #[cfg(feature = "gpu")]
@@ -203,10 +209,18 @@ struct Template {
 }
 
 impl Template {
-    /// The texture picks of this preset and of its second half.
-    fn picks(&self) -> impl Iterator<Item = &(String, Option<String>)> {
-        let partner = self.partner.iter().flat_map(|partner| &partner.0.picks);
-        self.picks.iter().chain(partner)
+    /// The names of the textures that this preset and its second half sample or draw as
+    /// sprites.
+    fn textures(&self) -> Vec<&str> {
+        let picks = self.picks.iter().filter_map(|(_, name)| name.as_deref());
+        let sprites = self.sprites.iter().chain(&self.over);
+        let mut names: Vec<&str> = picks
+            .chain(sprites.map(|sprite| sprite.def.image.as_str()))
+            .collect();
+        if let Some(partner) = &self.partner {
+            names.extend(partner.0.textures());
+        }
+        names
     }
 }
 
@@ -236,6 +250,24 @@ struct Instance {
     /// The GPU side of the preset, on an engine made with `Engine::with_gpu`.
     #[cfg(feature = "gpu")]
     gpu: Option<GpuRun>,
+    /// The image and its size for each sprite of the template, then for each of its
+    /// `over` sprites. A sprite without an image is not drawn.
+    #[cfg(feature = "gpu")]
+    sprite_images: Vec<Option<(wgpu::TextureView, [u32; 2])>>,
+    #[cfg(feature = "gpu")]
+    quads: Quads,
+}
+
+/// The sprites of one step, by where they are drawn.
+#[cfg(feature = "gpu")]
+#[derive(Debug, Default)]
+struct Quads {
+    /// Into the preset's own image, where the next steps feed them back.
+    deep: Vec<SpriteQuad>,
+    /// Over the preset's finished picture.
+    top: Vec<SpriteQuad>,
+    /// Over the mix of the two presets of a double.
+    over: Vec<SpriteQuad>,
 }
 
 /// The second preset of a running double preset.
@@ -298,14 +330,17 @@ impl Instance {
         mixer: &mut Mixer,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Option<Picture> {
-        let own = self.gpu.as_mut()?.present(gpu, &self.params, encoder);
+        let run = self.gpu.as_mut()?;
+        let own = run.present(gpu, &self.params, &self.quads.top, encoder);
         let size = self.size;
         let Some(partner) = self.partner.as_mut() else {
             return Some(own);
         };
         let second = partner.half.present(gpu, mixer, encoder)?;
         let weight = partner.mask.gpu_weight(gpu, size, partner.progress);
-        Some(mixer.mix(gpu, encoder, &second, &own, weight))
+        let mixed = mixer.mix(gpu, encoder, &second, &own, weight);
+        mixed.draw_sprites(gpu, encoder, &self.quads.over);
+        Some(mixed)
     }
 
     /// Calls `f` on this preset and, for a double preset, on its second half.
@@ -331,6 +366,10 @@ impl Instance {
             partner: None,
             #[cfg(feature = "gpu")]
             gpu: None,
+            #[cfg(feature = "gpu")]
+            sprite_images: Vec::new(),
+            #[cfg(feature = "gpu")]
+            quads: Quads::default(),
         }
     }
 
@@ -409,11 +448,37 @@ impl Instance {
 
         #[cfg(feature = "gpu")]
         if let (Some(run), Some(gpu)) = (self.gpu.as_mut(), input.gpu) {
+            self.quads = Quads::default();
+            let screen = [w as f32, h as f32];
+            let own = t.sprites.iter_mut().map(|sprite| (sprite, false));
+            let over = t.over.iter_mut().map(|sprite| (sprite, true));
+            for ((sprite, over), image) in own.chain(over).zip(&self.sprite_images) {
+                let Some((view, size)) = image else {
+                    continue;
+                };
+                let Some(draw) = sprite.run(inputs, shared) else {
+                    continue;
+                };
+                let quad = SpriteQuad {
+                    image: view.clone(),
+                    corners: sprite::corners(&draw, screen, size.map(|side| side as f32)),
+                    tint: draw.tint,
+                    color_key: sprite.def.color_key,
+                    blend: draw.blend,
+                    repeats: draw.repeat != [1.0, 1.0],
+                };
+                match (over, sprite.def.layer) {
+                    (true, _) => self.quads.over.push(quad),
+                    (false, 0) => self.quads.deep.push(quad),
+                    (false, _) => self.quads.top.push(quad),
+                }
+            }
             let step = GpuStep {
                 params: &self.params,
                 levels: inputs.levels,
                 q: &q,
                 fft_levels: input.fft_levels,
+                sprites: &self.quads.deep,
             };
             run.step(gpu, &self.mesh, &self.draw, &step);
             return out_of_fuel;
@@ -593,13 +658,24 @@ impl Engine {
             None => self.compile_template(text, seed)?,
             Some(double) => {
                 let double = double?;
-                let [first, second] = &double.halves;
+                let [first, second] = double.halves;
                 let mut template = self
                     .compile_template(first, seed)
                     .map_err(|e| e.in_half(1))?;
-                let partner = self
+                let mut partner = self
                     .compile_template(second, seed ^ SECOND_HALF_SEED)
                     .map_err(|e| e.in_half(2))?;
+                // A sprite of the double as a whole: layer 0 goes into the image of both
+                // presets, a higher layer over their mix.
+                for (index, def) in double.sprites.into_iter().enumerate() {
+                    let sprite = SpriteRuntime::compile(def, index + 1)?;
+                    if sprite.def.layer == 0 {
+                        partner.sprites.push(sprite.clone());
+                        template.sprites.push(sprite);
+                    } else {
+                        template.over.push(sprite);
+                    }
+                }
                 template.partner = Some(Box::new((partner, double.mix)));
                 template
             }
@@ -613,6 +689,8 @@ impl Engine {
 
     /// Parses and compiles one preset; `seed` makes its random texture picks.
     fn compile_template(&self, text: &str, seed: u64) -> Result<Template, Error> {
+        let (text, sprites) = sprite::take(text);
+        let text = text.as_ref();
         let preset = Preset::parse(text)?;
         let settings = Settings::from_preset(&preset);
         let scanned = || textures::sampled(&[&preset.warp_shader, &preset.comp_shader]);
@@ -641,12 +719,19 @@ impl Engine {
                 .ok_or(first)?,
         };
         let picks = textures::pick(&samplers, &self.texture_names, seed);
+        let sprites = sprites
+            .into_iter()
+            .enumerate()
+            .map(|(index, def)| SpriteRuntime::compile(def, index + 1))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Template {
             code,
             waves,
             shapes,
             settings,
             picks,
+            sprites,
+            over: Vec::new(),
             partner: None,
             #[cfg(feature = "gpu")]
             shaders,
@@ -672,9 +757,10 @@ impl Engine {
             return Vec::new();
         };
         let mut names: Vec<String> = template
-            .picks()
-            .filter_map(|(_, name)| name.clone())
-            .filter(|name| !self.textures.contains_key(name))
+            .textures()
+            .into_iter()
+            .filter(|name| !self.textures.contains_key(*name))
+            .map(str::to_string)
             .collect();
         names.sort();
         names.dedup();
@@ -848,6 +934,11 @@ impl Engine {
                 user,
             )?;
             instance.gpu = Some(run);
+            let sprites = instance.template.sprites.iter();
+            instance.sprite_images = sprites
+                .chain(&instance.template.over)
+                .map(|sprite| self.textures.get(&sprite.def.image)?.gpu.clone())
+                .collect();
         }
         if let Some(partner) = partner {
             let (half, mix) = *partner;
@@ -1059,6 +1150,7 @@ mod tests {
 
     mod double;
     mod pattern;
+    mod sprites;
 
     const SIMPLE: &str = "[preset00]\nfDecay=0.9\nzoom=1.02\nfWaveAlpha=1\nnWaveMode=0\n\
         per_frame_1=wave_r = 0.5 + 0.5*sin(time);\nper_pixel_1=rot = rot + rad*0.1;\n";

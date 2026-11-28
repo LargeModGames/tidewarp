@@ -5,12 +5,14 @@
 mod draw;
 mod mix;
 mod noise;
+mod sprite;
 mod surface;
 
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub(crate) use mix::{Mixer, Picture, Weight};
+pub(crate) use sprite::SpriteQuad;
 pub(crate) use surface::Surface;
 
 /// Every canvas, blur and output texture has this format, like MilkDrop's 8-bit canvas.
@@ -104,6 +106,8 @@ pub(crate) struct Gpu {
     draw_pipelines: [wgpu::RenderPipeline; 3],
     blur_layout: wgpu::BindGroupLayout,
     blur_pipeline: wgpu::RenderPipeline,
+    /// The sprite pipelines, made when the first sprite is drawn.
+    sprites: OnceLock<sprite::SpritePass>,
     /// The first error outside an error scope, or why the device was lost; then the device is unusable.
     fault: Arc<Mutex<Option<String>>>,
 }
@@ -202,6 +206,7 @@ impl Gpu {
             draw_pipelines,
             blur_layout,
             blur_pipeline,
+            sprites: OnceLock::new(),
             fault,
         };
         gpu.check()?;
@@ -265,6 +270,21 @@ impl Gpu {
         rgba: &[u8],
     ) -> Result<wgpu::TextureView, GpuError> {
         self.scoped(|| texture_with(&self.device, &self.queue, [width, height], 2, rgba))
+    }
+
+    /// Draws sprites in order over what `target` holds.
+    pub(crate) fn draw_sprites(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        quads: &[SpriteQuad],
+    ) {
+        if quads.is_empty() {
+            return;
+        }
+        self.sprites
+            .get_or_init(|| sprite::SpritePass::new(&self.device))
+            .draw(self, encoder, target, quads);
     }
 
     /// Uploads the field of a blend pattern, one value per pixel of an image of `size`.

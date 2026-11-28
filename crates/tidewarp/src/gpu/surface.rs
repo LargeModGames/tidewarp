@@ -5,6 +5,7 @@ use std::sync::mpsc;
 
 use super::draw::{self, Batch, DrawVertex};
 use super::mix::Picture;
+use super::sprite::SpriteQuad;
 use super::{DRAW_STRIDE, GRID_STRIDE, Gpu, GpuError, Program, ProgramTexture, Source};
 use crate::audio::FFT_BINS;
 use crate::canvas::Rgb;
@@ -50,6 +51,8 @@ pub(crate) struct Surface {
     spectrum: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// Disk textures by sampler name; the others sample grey.
     user: HashMap<String, wgpu::TextureView>,
+    /// The sprites the next step draws into the canvas, after the draw list.
+    pub(crate) sprites: Vec<SpriteQuad>,
 }
 
 impl Surface {
@@ -104,6 +107,7 @@ impl Surface {
                 steps: 0,
                 spectrum: spectrum.then(|| spectrum_texture(&gpu.device)),
                 user: HashMap::new(),
+                sprites: Vec::new(),
             };
             surface.bind(gpu);
             surface
@@ -225,17 +229,20 @@ impl Surface {
                 pass.draw(batch.vertices.clone(), 0..1);
             }
         }
+        gpu.draw_sprites(&mut encoder, &self.targets.canvases[next], &self.sprites);
         self.current = next;
         self.blur(gpu, &mut encoder, blur_range);
         gpu.queue.submit([encoder.finish()]);
     }
 
-    /// Adds the display pass to `encoder` and gives the picture it draws.
+    /// Adds the display pass to `encoder`, with `sprites` over it, and gives the picture
+    /// it draws.
     pub(crate) fn present(
         &mut self,
         gpu: &Gpu,
         params: &FrameParams,
         comp_uniforms: &[u8],
+        sprites: &[SpriteQuad],
         encoder: &mut wgpu::CommandEncoder,
     ) -> Picture {
         let time = self.steps as f64 * STEP_SECONDS;
@@ -251,8 +258,11 @@ impl Surface {
         }
 
         let t = &self.targets;
-        let mut pass = render_pass(encoder, &t.output.view, true);
-        self.comp.draw(&mut pass, self.current, &self.comp_grid);
+        {
+            let mut pass = render_pass(encoder, &t.output.view, true);
+            self.comp.draw(&mut pass, self.current, &self.comp_grid);
+        }
+        gpu.draw_sprites(encoder, &t.output.view, sprites);
         t.output.clone()
     }
 

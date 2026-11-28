@@ -24,6 +24,18 @@ impl Picture {
     }
 }
 
+impl Picture {
+    /// Draws sprites in order over the picture.
+    pub(crate) fn draw_sprites(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        quads: &[super::SpriteQuad],
+    ) {
+        gpu.draw_sprites(encoder, &self.view, quads);
+    }
+}
+
 /// How much of the top picture a mix shows.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Weight<'a> {

@@ -62,7 +62,7 @@ fn read_with(
     uniforms: &[u8],
 ) -> Vec<Rgb> {
     let mut encoder = mixer.begin(gpu);
-    let picture = surface.present(gpu, params, uniforms, &mut encoder);
+    let picture = surface.present(gpu, params, uniforms, &[], &mut encoder);
     let mut out = Vec::new();
     mixer.read(gpu, encoder, &picture, &mut out);
     out

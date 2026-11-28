@@ -1,19 +1,18 @@
 //! Splitter for MilkDrop 3 `.milk2` double presets: two presets and a blend frozen at
 //! one progress value.
 
-use std::borrow::Cow;
-
 use crate::blend::BlendPattern;
 use crate::preset::{MAX_PRESET_BYTES, ParseError};
+use crate::sprite::{self, SpriteDef};
 
 /// The parts of a double preset.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Double<'a> {
-    /// The text of each preset, without sprite blocks.
-    pub(crate) halves: [Cow<'a, str>; 2],
+    /// The text of each preset, with the sprite blocks it holds.
+    pub(crate) halves: [&'a str; 2],
     pub(crate) mix: Mix,
-    /// How many sprite blocks the file holds.
-    pub(crate) sprites: usize,
+    /// The sprites outside the two presets: they belong to the double as a whole.
+    pub(crate) sprites: Vec<SpriteDef>,
 }
 
 /// How the two presets of a double are mixed.
@@ -44,26 +43,15 @@ enum Marker {
     /// `[PRESET1_BEGIN]` or `[PRESET2_BEGIN]`, as 0 or 1.
     Begin(usize),
     End(usize),
-    /// `[SPRITE1_BEGIN]`, or `[SPRITE1]` as one file spells it.
-    SpriteBegin,
-    SpriteEnd,
 }
 
 fn marker(line: &str) -> Option<Marker> {
     let name = line.trim().strip_prefix('[')?.strip_suffix(']')?;
-    let name = name.to_ascii_uppercase();
-    match name.as_str() {
-        "PRESET1_BEGIN" => return Some(Marker::Begin(0)),
-        "PRESET2_BEGIN" => return Some(Marker::Begin(1)),
-        "PRESET1_END" => return Some(Marker::End(0)),
-        "PRESET2_END" => return Some(Marker::End(1)),
-        _ => {}
-    }
-    let rest = name.strip_prefix("SPRITE")?;
-    let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-    match rest {
-        "" | "_BEGIN" if rest.len() < name.len() - "SPRITE".len() => Some(Marker::SpriteBegin),
-        "_END" => Some(Marker::SpriteEnd),
+    match name.to_ascii_uppercase().as_str() {
+        "PRESET1_BEGIN" => Some(Marker::Begin(0)),
+        "PRESET2_BEGIN" => Some(Marker::Begin(1)),
+        "PRESET1_END" => Some(Marker::End(0)),
+        "PRESET2_END" => Some(Marker::End(1)),
         _ => None,
     }
 }
@@ -74,7 +62,6 @@ pub(crate) fn split(text: &str) -> Option<Result<Double<'_>, ParseError>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut begin = [None; 2];
     let mut end = [None; 2];
-    let mut sprites = 0;
     let mut at = 0;
     for line in text.split_inclusive('\n') {
         let start = at;
@@ -82,7 +69,6 @@ pub(crate) fn split(text: &str) -> Option<Result<Double<'_>, ParseError>> {
         match marker(line) {
             Some(Marker::Begin(n)) if begin[n].is_none() => begin[n] = Some((start, at)),
             Some(Marker::End(n)) if end[n].is_none() => end[n] = Some(start),
-            Some(Marker::SpriteBegin) => sprites += 1,
             _ => {}
         }
     }
@@ -98,35 +84,13 @@ pub(crate) fn split(text: &str) -> Option<Result<Double<'_>, ParseError>> {
     if first > first_end || first_end > second_begin || second > second_end {
         return Some(Err(ParseError::BrokenDouble));
     }
+    let mut sprites = sprite::take(&text[first_end..second_begin]).1;
+    sprites.extend(sprite::take(&text[second_end..]).1);
     Some(Ok(Double {
-        halves: [
-            without_sprites(&text[first..first_end]),
-            without_sprites(&text[second..second_end]),
-        ],
+        halves: [&text[first..first_end], &text[second..second_end]],
         mix: header(&text[..header_end]),
         sprites,
     }))
-}
-
-/// `half` without its sprite blocks, which would end the preset parser early.
-fn without_sprites(half: &str) -> Cow<'_, str> {
-    if !half
-        .lines()
-        .any(|line| marker(line) == Some(Marker::SpriteBegin))
-    {
-        return Cow::Borrowed(half);
-    }
-    let mut kept = String::with_capacity(half.len());
-    let mut in_sprite = false;
-    for line in half.split_inclusive('\n') {
-        match marker(line) {
-            Some(Marker::SpriteBegin) => in_sprite = true,
-            Some(Marker::SpriteEnd) => in_sprite = false,
-            _ if !in_sprite => kept.push_str(line),
-            _ => {}
-        }
-    }
-    Cow::Owned(kept)
 }
 
 /// Reads the lines before the first preset. Unknown keys and free text are ignored.
@@ -205,7 +169,8 @@ mod tests {
                 random: [0.1, 0.2, 0.3, 0.4, 0.9],
             }
         );
-        assert_eq!(double.sprites, 1);
+        assert_eq!(double.sprites.len(), 1);
+        assert_eq!(double.sprites[0].image, "x");
         let zooms = double
             .halves
             .each_ref()
@@ -235,7 +200,7 @@ mod tests {
         let double = double(&text);
         assert_eq!(double.mix.pattern, Some(BlendPattern::Snail));
         assert_eq!(
-            Preset::parse(&double.halves[1])
+            Preset::parse(double.halves[1])
                 .unwrap()
                 .value(&["zoom"], 0.0),
             0.5
@@ -265,19 +230,20 @@ mod tests {
     }
 
     #[test]
-    fn a_sprite_block_inside_a_preset_is_cut_out_and_the_keys_after_it_stay() {
+    fn a_sprite_block_inside_a_preset_stays_with_that_preset() {
         for open in ["[SPRITE1_BEGIN]", "[SPRITE1]", "[sprite12_begin]"] {
             let text = format!(
-                "[PRESET1_BEGIN]\n[preset00]\nzoom=1.5\n{open}\nSpriteX=3\ncode_1=a=1.0;\n\
+                "[PRESET1_BEGIN]\n[preset00]\nzoom=1.5\n{open}\nSpriteName=a.png\nSpriteX=3\n\
                  [SPRITE1_END]\nFFTAttack=0.25\n[PRESET1_END]\n\
                  [PRESET2_BEGIN]\n[preset00]\nzoom=2\n[PRESET2_END]\n"
             );
             let double = double(&text);
-            assert_eq!(double.sprites, 1, "{open}");
-            let first = Preset::parse(&double.halves[0]).unwrap();
+            assert!(double.sprites.is_empty(), "{open}");
+            let (first, sprites) = sprite::take(double.halves[0]);
+            assert_eq!(sprites.len(), 1, "{open}");
+            let first = Preset::parse(&first).unwrap();
             assert_eq!(first.value(&["fftattack"], 0.0), 0.25, "{open}");
             assert_eq!(first.value(&["spritex"], 0.0), 0.0, "{open}");
-            assert!(matches!(double.halves[1], Cow::Borrowed(_)));
         }
     }
 
@@ -285,14 +251,13 @@ mod tests {
     fn section_names_that_only_look_like_markers_are_not_markers() {
         for line in [
             "[preset00]",
-            "[SPRITE]",
-            "[SPRITES_BEGIN]",
-            "[SPRITE1_BEGIN",
-            "SPRITE1_END]",
+            "[PRESET3_BEGIN]",
+            "[PRESET1_BEGIN",
+            "PRESET1_END]",
         ] {
             assert_eq!(marker(line), None, "{line}");
         }
-        assert_eq!(marker(" [Sprite7_End]\r\n"), Some(Marker::SpriteEnd));
+        assert_eq!(marker(" [Preset2_End]\r\n"), Some(Marker::End(1)));
     }
 
     /// Checks the splitter against the 147 double presets of MilkDrop 3, which are not in
@@ -332,18 +297,16 @@ mod tests {
             );
             assert_ne!(double.mix.random, [0.5; 5], "{name}");
             inward += usize::from(double.mix.inward);
-            with_sprites += usize::from(double.sprites > 0);
-            sprites += double.sprites;
+            let before = sprites;
+            sprites += double.sprites.len();
             for (n, half) in double.halves.iter().enumerate() {
                 let alone = read(&root.join(format!("split/{name}.p{}.milk", n + 1)));
-                assert_eq!(
-                    half.trim(),
-                    without_sprites(&alone).trim(),
-                    "{name} half {}",
-                    n + 1
-                );
-                assert!(Preset::parse(half).is_ok(), "{name} half {}", n + 1);
+                assert_eq!(half.trim(), alone.trim(), "{name} half {}", n + 1);
+                let (half, inside) = sprite::take(half);
+                sprites += inside.len();
+                assert!(Preset::parse(&half).is_ok(), "{name} half {}", n + 1);
             }
+            with_sprites += usize::from(sprites > before);
         }
         let expected = [
             ("arrow", 1),
@@ -375,7 +338,7 @@ mod tests {
             .find(|path| path.to_string_lossy().contains("Manda3"))
             .expect("the file with a sprite block inside its first preset");
         let text = read(manda);
-        let first = Preset::parse(&double(&text).halves[0]).unwrap();
+        let first = Preset::parse(&sprite::take(double(&text).halves[0]).0).unwrap();
         assert!(first.values.contains_key("fftattack"));
     }
 }

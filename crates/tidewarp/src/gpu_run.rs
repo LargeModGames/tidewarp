@@ -10,7 +10,9 @@ use crate::audio::{FftSmoothing, Levels};
 use crate::draw::DrawList;
 use crate::engine::{Error, STEP_SECONDS};
 use crate::equations::Q_COUNT;
-use crate::gpu::{Gpu, NoiseTexture, Picture, Program, ProgramTexture, Source, Surface};
+use crate::gpu::{
+    Gpu, NoiseTexture, Picture, Program, ProgramTexture, Source, SpriteQuad, Surface,
+};
 use crate::preset::Preset;
 use crate::shader::{
     self, FrameValues, NoiseKind, ShaderClock, Stage, TextureKind, Translated, write_uniforms,
@@ -123,6 +125,8 @@ pub(crate) struct GpuStep<'a> {
     pub(crate) q: &'a [f64; Q_COUNT],
     /// The `get_fft` levels of this step before smoothing.
     pub(crate) fft_levels: &'a [f32],
+    /// The sprites to draw into the preset's image in this step.
+    pub(crate) sprites: &'a [SpriteQuad],
 }
 
 /// A preset running on the GPU.
@@ -227,19 +231,24 @@ impl GpuRun {
             self.surface.write_spectrum(gpu, fft.values());
         }
         let ranges = std::array::from_fn(|n| [self.values.blur_min[n], self.values.blur_max[n]]);
+        self.surface.sprites.clear();
+        self.surface.sprites.extend_from_slice(input.sprites);
         self.surface
             .step(gpu, mesh, input.params, draw, &self.warp_bytes, ranges);
         self.steps += 1;
     }
 
-    /// Adds the display pass to `encoder` and gives the picture it draws.
+    /// Adds the display pass to `encoder`, with `sprites` over it, and gives the picture
+    /// it draws.
     pub(crate) fn present(
         &mut self,
         gpu: &Gpu,
         params: &FrameParams,
+        sprites: &[SpriteQuad],
         encoder: &mut wgpu::CommandEncoder,
     ) -> Picture {
-        self.surface.present(gpu, params, &self.comp_bytes, encoder)
+        self.surface
+            .present(gpu, params, &self.comp_bytes, sprites, encoder)
     }
 
     fn fill_values(&mut self, input: &GpuStep<'_>) {

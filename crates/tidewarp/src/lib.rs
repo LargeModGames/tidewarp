@@ -50,8 +50,11 @@ mod milk2;
 mod preset;
 pub mod presets;
 mod raster;
+// Until the engine draws sprites.
 #[cfg(feature = "gpu")]
 mod shader;
+#[allow(dead_code)]
+mod sprite;
 #[cfg(feature = "textures")]
 mod texture_folder;
 mod textures;
