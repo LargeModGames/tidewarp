@@ -31,8 +31,6 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod audio;
-// Until the engine mixes double presets.
-#[allow(dead_code)]
 mod blend;
 mod canvas;
 mod comfort;

@@ -10,7 +10,7 @@ mod surface;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-pub(crate) use mix::{Mixer, Picture};
+pub(crate) use mix::{Mixer, Picture, Weight};
 pub(crate) use surface::Surface;
 
 /// Every canvas, blur and output texture has this format, like MilkDrop's 8-bit canvas.
@@ -265,6 +265,11 @@ impl Gpu {
         rgba: &[u8],
     ) -> Result<wgpu::TextureView, GpuError> {
         self.scoped(|| texture_with(&self.device, &self.queue, [width, height], 2, rgba))
+    }
+
+    /// Uploads the field of a blend pattern, one value per pixel of an image of `size`.
+    pub(crate) fn field(&self, size: [usize; 2], values: &[f32]) -> wgpu::TextureView {
+        mix::field_texture(self, size.map(|side| side as u32), values)
     }
 
     fn sampler(&self, filter: bool, wrap: bool) -> &wgpu::Sampler {

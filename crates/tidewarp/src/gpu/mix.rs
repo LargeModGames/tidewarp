@@ -24,6 +24,20 @@ impl Picture {
     }
 }
 
+/// How much of the top picture a mix shows.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Weight<'a> {
+    /// The same share all over the image, 0 to 1.
+    Even(f32),
+    /// Through a blend pattern: the top picture shows where `field` is below `threshold`,
+    /// with a soft edge of `edge` to each side (`blend::weight`).
+    Pattern {
+        field: &'a wgpu::TextureView,
+        threshold: f32,
+        edge: f32,
+    },
+}
+
 /// The target of one mix in a frame, with the uniforms of that mix.
 struct Slot {
     picture: Picture,
@@ -106,14 +120,14 @@ impl Mixer {
         }
     }
 
-    /// Lays `top` over `under`: every pixel shows `top` by `weight`, 0 to 1.
+    /// Lays `top` over `under`: every pixel shows `top` by its weight.
     pub(crate) fn mix(
         &mut self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         top: &Picture,
         under: &Picture,
-        weight: f32,
+        weight: Weight<'_>,
     ) -> Picture {
         self.fit(gpu, top);
         if self.used == self.slots.len() {
@@ -124,7 +138,14 @@ impl Mixer {
         }
         let slot = &self.slots[self.used];
         self.used += 1;
-        let uniforms = [0.0, 1.0, weight.clamp(0.0, 1.0), 0.0];
+        let (uniforms, field) = match weight {
+            Weight::Even(share) => ([0.0, 1.0, share.clamp(0.0, 1.0), 0.0], &self.no_field),
+            Weight::Pattern {
+                field,
+                threshold,
+                edge,
+            } => ([threshold, edge, 0.0, 1.0], field),
+        };
         gpu.queue
             .write_buffer(&slot.uniform, 0, bytemuck::cast_slice(&uniforms));
         let texture = |binding, view| wgpu::BindGroupEntry {
@@ -141,7 +162,7 @@ impl Mixer {
                 },
                 texture(1, &top.view),
                 texture(2, &under.view),
-                texture(3, &self.no_field),
+                texture(3, field),
             ],
         });
         let mut pass = render_pass(encoder, &slot.picture.view, true);
@@ -204,7 +225,11 @@ fn readback(gpu: &Gpu, [width, height]: [u32; 2]) -> (wgpu::Buffer, u32) {
 }
 
 /// A texture of one float per pixel, row by row from the top.
-fn field_texture(gpu: &Gpu, [width, height]: [u32; 2], values: &[f32]) -> wgpu::TextureView {
+pub(super) fn field_texture(
+    gpu: &Gpu,
+    [width, height]: [u32; 2],
+    values: &[f32],
+) -> wgpu::TextureView {
     let size = wgpu::Extent3d {
         width,
         height,

@@ -1,6 +1,8 @@
 //! Double presets (`.milk2`) in the engine.
 
 use super::*;
+#[cfg(feature = "gpu")]
+use crate::blend::BlendPattern;
 
 const WHITE: &str = "[preset00]\nfWaveAlpha=0\nob_size=0.5\nob_r=1\nob_g=1\nob_b=1\nob_a=1\n";
 const BLACK: &str = "[preset00]\nfWaveAlpha=0\n";
@@ -197,4 +199,73 @@ fn a_double_on_the_gpu_mixes_its_halves_before_the_one_readback() {
         "{:?}",
         &rgba[..4]
     );
+}
+
+/// The share of white columns in the middle row, and whether the left edge is white.
+fn white_side(rgba: &[u8]) -> (f32, bool) {
+    let row = &rgba[18 * 64 * 4..19 * 64 * 4];
+    let white = row.chunks(4).filter(|p| p[0] > 127).count();
+    (white as f32 / 64.0, row[0] > 127)
+}
+
+#[test]
+fn a_pattern_puts_the_second_preset_on_its_side_of_the_image() {
+    // A side at angle 0 is an edge that moves from left to right.
+    let header = |direction: i32| {
+        format!(
+            "blending_pattern=side\nblending_progress=0.3\nblending_direction={direction}\n\
+             random_1=0\n"
+        )
+    };
+    let (share, left) = white_side(&frames(&double(&header(-1), BLACK, WHITE), 3));
+    assert!((share - 0.3).abs() <= 0.03 && left, "{share} {left}");
+    let (share, left) = white_side(&frames(&double(&header(1), BLACK, WHITE), 3));
+    assert!((share - 0.3).abs() <= 0.03 && !left, "{share} {left}");
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn the_gpu_mixes_a_pattern_like_the_cpu() {
+    let Some(mut engine) = gpu_engine(Config {
+        width: 64,
+        height: 36,
+        ..Config::default()
+    }) else {
+        return;
+    };
+    let flat = |level: u8| {
+        format!(
+            "[preset00]\nfWaveAlpha=0\nwarp_1=`shader_body {{ ret = {level}; }}\n\
+             comp_1=`shader_body {{ ret = tex2D(sampler_main, uv).xyz; }}\n"
+        )
+    };
+    for pattern in [
+        BlendPattern::Cercle,
+        BlendPattern::Plasma2,
+        BlendPattern::Snail,
+    ] {
+        let header = format!(
+            "blending_pattern={}\nblending_progress=0.4\nblending_direction=-1\n\
+             random_1=0.2\nrandom_2=0.9\n",
+            pattern.name()
+        );
+        let id = engine
+            .load_preset(&double(&header, &flat(0), &flat(1)))
+            .unwrap();
+        engine.switch_to(id, Transition::Cut).unwrap();
+        render(&mut engine, 0.0);
+        let rgba = render(&mut engine, 0.1);
+
+        let mut mask = Mask::new(Some(pattern), true, [0.2, 0.9, 0.5, 0.5, 0.5]);
+        let mut expected = vec![[1.0; 3]; 64 * 36];
+        mask.mix_into(&mut expected, &[[0.0; 3]; 64 * 36], [64, 36], 0.4);
+        let off = rgba
+            .chunks(4)
+            .zip(&expected)
+            .filter(|(p, e)| p[0].abs_diff((e[0] * 255.0 + 0.5) as u8) > 2)
+            .count();
+        assert_eq!(off, 0, "{pattern:?}");
+        assert!(rgba.chunks(4).any(|p| p[0] > 250) && rgba.chunks(4).any(|p| p[0] < 5));
+        engine.unload_preset(id).unwrap();
+    }
 }

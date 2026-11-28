@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use crate::audio::{Audio, WINDOW};
+use crate::blend::Mask;
 use crate::canvas::{Canvas, Rgb};
 use crate::comfort::{ComfortMode, FlashLimiter, PHOTOSENSITIVE_BLEND_SECONDS};
 use crate::composite::{composite, mix_into, write_rgba};
@@ -20,7 +21,7 @@ use crate::warp::{Mesh, WarpClock};
 use crate::waves::{WaveInput, draw_builtin};
 #[cfg(feature = "gpu")]
 use crate::{
-    gpu::{Gpu, Mixer, Picture},
+    gpu::{Gpu, Mixer, Picture, Weight},
     gpu_run::{GpuRun, GpuStep, Shaders},
 };
 
@@ -229,7 +230,9 @@ struct Instance {
 #[derive(Debug)]
 struct Partner {
     half: Instance,
-    mix: Mix,
+    mask: Mask,
+    /// The share of the second preset, 0 to 1.
+    progress: f32,
     /// The display image of one half while the two are mixed on the CPU.
     colors: Vec<Rgb>,
 }
@@ -251,11 +254,14 @@ impl Instance {
     /// its two halves.
     fn display(&mut self, out: &mut Vec<Rgb>) {
         composite(&self.canvas, &self.params, out);
+        let size = self.size;
         if let Some(partner) = self.partner.as_mut() {
             partner.half.display(&mut partner.colors);
             // The second preset lies over the first one.
             std::mem::swap(out, &mut partner.colors);
-            mix_into(out, &partner.colors, |_| partner.mix.progress);
+            partner
+                .mask
+                .mix_into(out, &partner.colors, size, partner.progress);
         }
     }
 
@@ -269,11 +275,13 @@ impl Instance {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Option<Picture> {
         let own = self.gpu.as_mut()?.present(gpu, &self.params, encoder);
+        let size = self.size;
         let Some(partner) = self.partner.as_mut() else {
             return Some(own);
         };
         let second = partner.half.present(gpu, mixer, encoder)?;
-        Some(mixer.mix(gpu, encoder, &second, &own, partner.mix.progress))
+        let weight = partner.mask.gpu_weight(gpu, size, partner.progress);
+        Some(mixer.mix(gpu, encoder, &second, &own, weight))
     }
 
     /// Calls `f` on this preset and, for a double preset, on its second half.
@@ -787,7 +795,8 @@ impl Engine {
             let half = self.instantiate(id, half, seed ^ SECOND_HALF_SEED)?;
             instance.partner = Some(Box::new(Partner {
                 half,
-                mix,
+                mask: Mask::new(mix.pattern, mix.inward, mix.random),
+                progress: mix.progress,
                 colors: Vec::new(),
             }));
         }
@@ -908,7 +917,7 @@ impl Engine {
         if let Some((old, elapsed, total)) = self.fading.as_mut() {
             let under = old.present(gpu, mixer, &mut encoder)?;
             let t = (*elapsed / *total).clamp(0.0, 1.0) as f32;
-            picture = mixer.mix(gpu, &mut encoder, &picture, &under, t);
+            picture = mixer.mix(gpu, &mut encoder, &picture, &under, Weight::Even(t));
         }
         mixer.read(gpu, encoder, &picture, &mut self.colors);
         Some(())
