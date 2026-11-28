@@ -6,6 +6,12 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+### Changed
+
+- The `preset_sweep` example plays each preset on a fresh engine at 1280x720, so a
+  preset is judged the same whatever ran before it, at a size where effects measured in
+  pixels look as they do in MilkDrop.
+
 ## [0.3.0] - 2026-11-28
 
 ### Added
