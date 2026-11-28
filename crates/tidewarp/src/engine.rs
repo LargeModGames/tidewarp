@@ -14,7 +14,7 @@ use crate::decor::{borders, motion_vectors};
 use crate::draw::{DrawList, Prim};
 use crate::equations::{CodeError, Inputs, PresetCode, STEP_FUEL, Shared};
 use crate::milk2::{self, Mix};
-use crate::preset::{CUSTOM_SLOTS, Join, ParseError, Preset};
+use crate::preset::{CUSTOM_SLOTS, Join, MAX_PRESET_BYTES, ParseError, Preset};
 use crate::sprite::{self, SpriteRuntime};
 use crate::textures::{self, Stored, TextureImage};
 use crate::vars::{FrameParams, Settings, V};
@@ -444,7 +444,6 @@ impl Instance {
         draw_builtin(&mut self.draw, &self.params, &t.settings, &wave_input);
         motion_vectors(&mut self.draw, &self.params, &self.mesh);
         borders(&mut self.draw, &self.params);
-        let out_of_fuel = shared.fuel == 0;
 
         #[cfg(feature = "gpu")]
         if let (Some(run), Some(gpu)) = (self.gpu.as_mut(), input.gpu) {
@@ -481,7 +480,8 @@ impl Instance {
                 sprites: &self.quads.deep,
             };
             run.step(gpu, &self.mesh, &self.draw, &step);
-            return out_of_fuel;
+            // Read after the sprite code, so a looping sprite throttles like a looping preset.
+            return shared.fuel == 0;
         }
         std::mem::swap(&mut self.canvas, &mut self.previous);
         let decay = self.params.get(V::decay).clamp(0.0, 1.0) as f32;
@@ -492,7 +492,7 @@ impl Instance {
             self.params.on(V::wrap),
         );
         self.draw.execute(&mut self.canvas, &self.previous);
-        out_of_fuel
+        shared.fuel == 0
     }
 }
 
@@ -644,6 +644,10 @@ impl Engine {
     /// preset, which plays as one preset: its two presets run together and mix through its
     /// blend pattern. Reading the file is up to the host.
     pub fn load_preset(&mut self, text: &str) -> Result<PresetId, Error> {
+        // Before anything reads the text, so sprite blocks cannot carry a preset past it.
+        if text.len() > MAX_PRESET_BYTES {
+            return Err(Error::Parse(ParseError::TooLarge));
+        }
         let slot = self
             .templates
             .iter()
@@ -1278,6 +1282,44 @@ mod tests {
     fn the_needs_shaders_message_points_to_the_gpu_engine() {
         let message = Error::NeedsShaders.to_string();
         assert!(message.contains("Engine::with_gpu"), "{message}");
+    }
+
+    #[test]
+    fn a_preset_too_large_is_refused_also_when_sprite_blocks_make_up_the_excess() {
+        let block = "[SPRITE1_BEGIN]\nSpriteName=a.png\n[SPRITE1_END]\n";
+        let text = format!(
+            "[preset00]\nzoom=1\n{}",
+            block.repeat(MAX_PRESET_BYTES / block.len() + 1)
+        );
+        assert!(matches!(
+            engine().load_preset(&text),
+            Err(Error::Parse(ParseError::TooLarge))
+        ));
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_sprite_that_runs_out_of_fuel_runs_one_step_per_call() {
+        let Some(mut engine) = gpu_engine(Config {
+            width: 64,
+            height: 36,
+            ..Config::default()
+        }) else {
+            return;
+        };
+        engine.set_texture_names(["dot".to_string()]);
+        let id = engine
+            .load_preset(
+                "[preset00]\nzoom=1\n[SPRITE1_BEGIN]\nSpriteName=dot.png\n\
+                 code_1=loop(1048576, loop(1048576, x = x + 1));\n[SPRITE1_END]\n",
+            )
+            .unwrap();
+        let dot = crate::TextureImage::new(1, 1, vec![255; 4]).unwrap();
+        engine.add_texture("dot", dot).unwrap();
+        engine.switch_to(id, Transition::Cut).unwrap();
+        let mut rgba = vec![0u8; 64 * 36 * 4];
+        engine.render_into(0.0, &mut rgba, 256).unwrap();
+        assert_eq!(engine.render_into(100.0, &mut rgba, 256).unwrap().steps, 1);
     }
 
     #[cfg(feature = "gpu")]

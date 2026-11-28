@@ -52,8 +52,13 @@ fn edge(line: &str) -> Option<Edge> {
     }
 }
 
+/// The most sprites one preset text keeps; MilkDrop 3 files carry one or two, and each
+/// sprite costs code and a draw every frame.
+pub(crate) const MAX_SPRITES: usize = 16;
+
 /// Takes the sprite blocks out of preset text: the text without them, which the preset
-/// parser can read to its end, and the sprites. A block without an image name is dropped.
+/// parser can read to its end, and the first [`MAX_SPRITES`] sprites. A block without an
+/// image name is dropped.
 pub(crate) fn take(text: &str) -> (Cow<'_, str>, Vec<SpriteDef>) {
     if !text.lines().any(|line| edge(line) == Some(Edge::Begin)) {
         return (Cow::Borrowed(text), Vec::new());
@@ -64,12 +69,18 @@ pub(crate) fn take(text: &str) -> (Cow<'_, str>, Vec<SpriteDef>) {
     for line in text.split_inclusive('\n') {
         match (edge(line), block.as_mut()) {
             (Some(Edge::Begin), _) => block = Some(String::new()),
-            (Some(Edge::End), Some(_)) => sprites.extend(block.take().and_then(|b| parse(&b))),
+            (Some(Edge::End), Some(_)) => {
+                let block = block.take();
+                if sprites.len() < MAX_SPRITES {
+                    sprites.extend(block.and_then(|b| parse(&b)));
+                }
+            }
             (_, Some(block)) => block.push_str(line),
             (_, None) => kept.push_str(line),
         }
     }
     sprites.extend(block.and_then(|b| parse(&b)));
+    sprites.truncate(MAX_SPRITES);
     (Cow::Owned(kept), sprites)
 }
 
@@ -371,6 +382,14 @@ mod tests {
                 code: "new_scale=1.0+0.1*bass_att;\nsx=new_scale;\nsy=new_scale;".to_string(),
             }]
         );
+    }
+
+    #[test]
+    fn a_preset_keeps_at_most_the_capped_number_of_sprites() {
+        let text = "[SPRITE1_BEGIN]\nSpriteName=a.png\n[SPRITE1_END]\n".repeat(MAX_SPRITES * 3);
+        let (kept, sprites) = take(&text);
+        assert!(kept.is_empty());
+        assert_eq!(sprites.len(), MAX_SPRITES);
     }
 
     #[test]
