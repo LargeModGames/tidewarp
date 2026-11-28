@@ -3,12 +3,14 @@
 //! same code can run on WebGL2.
 
 mod draw;
+mod mix;
 mod noise;
 mod surface;
 
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
+pub(crate) use mix::{Mixer, Picture};
 pub(crate) use surface::Surface;
 
 /// Every canvas, blur and output texture has this format, like MilkDrop's 8-bit canvas.

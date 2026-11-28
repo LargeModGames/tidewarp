@@ -19,7 +19,7 @@ use crate::warp::{Mesh, WarpClock};
 use crate::waves::{WaveInput, draw_builtin};
 #[cfg(feature = "gpu")]
 use crate::{
-    gpu::Gpu,
+    gpu::{Gpu, Mixer, Picture},
     gpu_run::{GpuRun, GpuStep, Shaders},
 };
 
@@ -208,23 +208,18 @@ struct StepInput<'a> {
     gpu: Option<&'a Gpu>,
 }
 
-/// Where the display pass runs.
-struct Backend<'a> {
-    #[cfg(feature = "gpu")]
-    gpu: Option<&'a Gpu>,
-    _life: std::marker::PhantomData<&'a ()>,
-}
-
 impl Instance {
-    /// The display pass into `out`, one color per pixel.
-    fn display(&mut self, backend: &Backend<'_>, out: &mut Vec<Rgb>) {
-        #[cfg(feature = "gpu")]
-        if let (Some(run), Some(gpu)) = (self.gpu.as_mut(), backend.gpu) {
-            run.composite(gpu, &self.params, out);
-            return;
-        }
-        let _ = backend;
+    /// The display pass on the CPU into `out`, one color per pixel.
+    fn display(&mut self, out: &mut Vec<Rgb>) {
         composite(&self.canvas, &self.params, out);
+    }
+
+    /// Adds the display pass on the GPU to `encoder`; `None` for a preset that runs on
+    /// the CPU.
+    #[cfg(feature = "gpu")]
+    fn present(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) -> Option<Picture> {
+        let run = self.gpu.as_mut()?;
+        Some(run.present(gpu, &self.params, encoder))
     }
 
     fn new(id: PresetId, template: Template, config: &Config, on_gpu: bool) -> Instance {
@@ -371,6 +366,9 @@ pub struct Engine {
     textures: HashMap<String, Stored>,
     #[cfg(feature = "gpu")]
     gpu: Option<Gpu>,
+    /// Mixes the running presets on the GPU and reads the frame back.
+    #[cfg(feature = "gpu")]
+    mixer: Option<Mixer>,
 }
 
 impl fmt::Debug for Engine {
@@ -420,6 +418,8 @@ impl Engine {
             textures: HashMap::new(),
             #[cfg(feature = "gpu")]
             gpu: None,
+            #[cfg(feature = "gpu")]
+            mixer: None,
         }
     }
 
@@ -427,7 +427,10 @@ impl Engine {
     #[cfg(feature = "gpu")]
     pub fn with_gpu(config: Config) -> Result<Engine, Error> {
         let mut engine = Engine::new(config);
-        engine.gpu = Some(Gpu::new(engine.config.seed).map_err(|e| Error::Gpu(e.0))?);
+        let gpu = Gpu::new(engine.config.seed).map_err(|e| Error::Gpu(e.0))?;
+        engine.mixer = Some(Mixer::new(&gpu));
+        gpu.check().map_err(|e| Error::Gpu(e.0))?;
+        engine.gpu = Some(gpu);
         engine.resize(engine.config.width, engine.config.height);
         Ok(engine)
     }
@@ -764,6 +767,39 @@ impl Engine {
         out_of_fuel
     }
 
+    /// Fills `colors` with the frame on the CPU.
+    fn display(&mut self) {
+        match self.active.as_mut() {
+            Some(active) => active.display(&mut self.colors),
+            None => {
+                let pixels = self.config.width as usize * self.config.height as usize;
+                self.colors.clear();
+                self.colors.resize(pixels, [0.0; 3]);
+            }
+        }
+        if let Some((old, elapsed, total)) = self.fading.as_mut() {
+            old.display(&mut self.fade_colors);
+            let t = (*elapsed / *total).clamp(0.0, 1.0) as f32;
+            mix_into(&mut self.colors, &self.fade_colors, |_| t);
+        }
+    }
+
+    /// Fills `colors` with the frame from the GPU: every display pass and mix in one
+    /// submit, then one readback. `None` when the presets run on the CPU.
+    #[cfg(feature = "gpu")]
+    fn present(&mut self) -> Option<()> {
+        let (gpu, mixer) = (self.gpu.as_ref()?, self.mixer.as_mut()?);
+        let mut encoder = mixer.begin(gpu);
+        let mut picture = self.active.as_mut()?.present(gpu, &mut encoder)?;
+        if let Some((old, elapsed, total)) = self.fading.as_mut() {
+            let under = old.present(gpu, &mut encoder)?;
+            let t = (*elapsed / *total).clamp(0.0, 1.0) as f32;
+            picture = mixer.mix(gpu, &mut encoder, &picture, &under, t);
+        }
+        mixer.read(gpu, encoder, &picture, &mut self.colors);
+        Some(())
+    }
+
     /// Advances the simulation to `time_seconds` and writes the image as RGBA rows into `rgba`.
     ///
     /// `time_seconds` is the host's clock; only differences between calls matter. A preset whose
@@ -799,22 +835,12 @@ impl Engine {
             }
         }
 
-        let backend = Backend {
-            #[cfg(feature = "gpu")]
-            gpu: self.gpu.as_ref(),
-            _life: std::marker::PhantomData,
-        };
-        match self.active.as_mut() {
-            Some(active) => active.display(&backend, &mut self.colors),
-            None => {
-                self.colors.clear();
-                self.colors.resize(w * h, [0.0; 3]);
-            }
-        }
-        if let Some((old, elapsed, total)) = self.fading.as_mut() {
-            old.display(&backend, &mut self.fade_colors);
-            let t = (*elapsed / *total).clamp(0.0, 1.0) as f32;
-            mix_into(&mut self.colors, &self.fade_colors, |_| t);
+        #[cfg(feature = "gpu")]
+        let shown = self.present().is_some();
+        #[cfg(not(feature = "gpu"))]
+        let shown = false;
+        if !shown {
+            self.display();
         }
         #[cfg(feature = "gpu")]
         if let Some(gpu) = self.gpu.as_ref() {
@@ -1048,17 +1074,48 @@ mod tests {
         render(&mut engine, 0.0);
         render(&mut engine, 0.1);
         engine.switch_to(next, Transition::Blend(1.0)).unwrap();
-        let backend = Backend {
-            gpu: engine.gpu.as_ref(),
-            _life: std::marker::PhantomData,
-        };
+        let (gpu, mixer) = (engine.gpu.as_ref().unwrap(), engine.mixer.as_mut().unwrap());
+        let mut encoder = mixer.begin(gpu);
+        let active = engine.active.as_mut().unwrap();
+        let picture = active.present(gpu, &mut encoder).unwrap();
         let mut colors = Vec::new();
-        engine
-            .active
-            .as_mut()
-            .unwrap()
-            .display(&backend, &mut colors);
+        mixer.read(gpu, encoder, &picture, &mut colors);
         assert!(colors.iter().all(|c| c[0] > 0.9), "{:?}", &colors[..1]);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_fade_on_the_gpu_mixes_the_two_presets_by_its_progress() {
+        let Some(mut engine) = gpu_engine(Config {
+            width: 64,
+            height: 36,
+            ..Config::default()
+        }) else {
+            return;
+        };
+        let flat = |level: u8| {
+            format!(
+                "[preset00]\nfWaveAlpha=0\nwarp_1=`shader_body {{ ret = {level}; }}\n\
+                 comp_1=`shader_body {{ ret = tex2D(sampler_main, uv).xyz; }}\n"
+            )
+        };
+        let white = engine.load_preset(&flat(1)).unwrap();
+        let black = engine.load_preset(&flat(0)).unwrap();
+        engine.switch_to(white, Transition::Cut).unwrap();
+        render(&mut engine, 0.0);
+        engine.switch_to(black, Transition::Blend(1.0)).unwrap();
+        // 15 of the 60 steps of the fade: black shows by a quarter.
+        let mut rgba = Vec::new();
+        for step in 1..=15 {
+            rgba = render(&mut engine, f64::from(step) * STEP_SECONDS);
+        }
+        let odd: Vec<_> = rgba
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, p)| p[0].abs_diff(191) > 2)
+            .take(6)
+            .collect();
+        assert!(odd.is_empty(), "{odd:?}");
     }
 
     #[cfg(feature = "gpu")]

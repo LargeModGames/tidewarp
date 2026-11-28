@@ -7,11 +7,10 @@ use wgslift::SamplerDim;
 use wgslift::reflection::UniformBuffer;
 
 use crate::audio::{FftSmoothing, Levels};
-use crate::canvas::Rgb;
 use crate::draw::DrawList;
 use crate::engine::{Error, STEP_SECONDS};
 use crate::equations::Q_COUNT;
-use crate::gpu::{Gpu, NoiseTexture, Program, ProgramTexture, Source, Surface};
+use crate::gpu::{Gpu, NoiseTexture, Picture, Program, ProgramTexture, Source, Surface};
 use crate::preset::Preset;
 use crate::shader::{
     self, FrameValues, NoiseKind, ShaderClock, Stage, TextureKind, Translated, write_uniforms,
@@ -233,9 +232,14 @@ impl GpuRun {
         self.steps += 1;
     }
 
-    /// The display pass, as one color per pixel.
-    pub(crate) fn composite(&mut self, gpu: &Gpu, params: &FrameParams, out: &mut Vec<Rgb>) {
-        self.surface.composite(gpu, params, &self.comp_bytes, out);
+    /// Adds the display pass to `encoder` and gives the picture it draws.
+    pub(crate) fn present(
+        &mut self,
+        gpu: &Gpu,
+        params: &FrameParams,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Picture {
+        self.surface.present(gpu, params, &self.comp_bytes, encoder)
     }
 
     fn fill_values(&mut self, input: &GpuStep<'_>) {

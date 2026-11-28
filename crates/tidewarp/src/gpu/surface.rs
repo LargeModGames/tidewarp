@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::mpsc;
 
 use super::draw::{self, Batch, DrawVertex};
+use super::mix::Picture;
 use super::{DRAW_STRIDE, GRID_STRIDE, Gpu, GpuError, Program, ProgramTexture, Source};
 use crate::audio::FFT_BINS;
 use crate::canvas::Rgb;
@@ -229,15 +230,14 @@ impl Surface {
         gpu.queue.submit([encoder.finish()]);
     }
 
-    /// The display pass into an output texture, read back as one color per pixel, row by row from the top
-    /// (the same layout `composite::composite` fills).
-    pub(crate) fn composite(
+    /// Adds the display pass to `encoder` and gives the picture it draws.
+    pub(crate) fn present(
         &mut self,
         gpu: &Gpu,
         params: &FrameParams,
         comp_uniforms: &[u8],
-        out: &mut Vec<Rgb>,
-    ) {
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Picture {
         let time = self.steps as f64 * STEP_SECONDS;
         self.comp_grid.write(&gpu.queue, time, |col, row| {
             let p = grid_position(COMP_CELLS, col, row);
@@ -251,38 +251,9 @@ impl Surface {
         }
 
         let t = &self.targets;
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = render_pass(&mut encoder, &t.output_view, true);
-            self.comp.draw(&mut pass, self.current, &self.comp_grid);
-        }
-        encoder.copy_texture_to_buffer(
-            t.output.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &t.readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(t.row_bytes),
-                    rows_per_image: Some(t.height),
-                },
-            },
-            wgpu::Extent3d {
-                width: t.width,
-                height: t.height,
-                depth_or_array_layers: 1,
-            },
-        );
-        gpu.queue.submit([encoder.finish()]);
-
-        out.clear();
-        let (w, h) = (t.width as usize, t.height as usize);
-        if !read_back(gpu, &t.readback, w, h, t.row_bytes as usize, out) {
-            gpu.record(GpuError(
-                "cannot read the frame back from the GPU".to_string(),
-            ));
-            out.clear();
-            out.resize(w * h, [0.0; 3]);
-        }
+        let mut pass = render_pass(encoder, &t.output.view, true);
+        self.comp.draw(&mut pass, self.current, &self.comp_grid);
+        t.output.clone()
     }
 
     /// Makes the bind groups that depend on the size-dependent textures.
@@ -378,15 +349,9 @@ impl Surface {
 
 /// The textures whose size follows the canvas.
 struct Targets {
-    width: u32,
-    height: u32,
     canvases: [wgpu::TextureView; 2],
     blurs: Vec<BlurLevel>,
-    output: wgpu::Texture,
-    output_view: wgpu::TextureView,
-    readback: wgpu::Buffer,
-    /// Bytes per row in `readback`, padded to the copy alignment.
-    row_bytes: u32,
+    output: Picture,
 }
 
 struct BlurLevel {
@@ -412,22 +377,10 @@ impl Targets {
                 }
             })
             .collect();
-        let output = super::target(&gpu.device, width, height, true);
-        let row_bytes = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         Targets {
-            width,
-            height,
             canvases: [view(width, height), view(width, height)],
             blurs,
-            output_view: output.create_view(&Default::default()),
-            output,
-            readback: gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: u64::from(row_bytes) * u64::from(height),
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            row_bytes,
+            output: Picture::new(gpu, width, height),
         }
     }
 }
@@ -749,7 +702,7 @@ fn flag(on: bool) -> f32 {
     if on { 1.0 } else { 0.0 }
 }
 
-fn uniform_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+pub(super) fn uniform_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: size.max(16).next_multiple_of(16),
@@ -788,7 +741,7 @@ fn blur_group(gpu: &Gpu, uniform: &wgpu::Buffer, source: &wgpu::TextureView) -> 
     })
 }
 
-fn render_pass<'e>(
+pub(super) fn render_pass<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     clear: bool,
@@ -817,7 +770,7 @@ fn render_pass<'e>(
 }
 
 /// Maps `buffer`, waits for it and appends its `width` by `height` RGBA8 pixels to `out`.
-fn read_back(
+pub(super) fn read_back(
     gpu: &Gpu,
     buffer: &wgpu::Buffer,
     width: usize,

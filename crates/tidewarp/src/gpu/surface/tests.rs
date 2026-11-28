@@ -5,7 +5,7 @@ use crate::canvas::Canvas;
 use crate::composite::composite;
 use crate::draw::Prim;
 use crate::equations::{Inputs, PresetCode, Shared};
-use crate::gpu::NoiseTexture;
+use crate::gpu::{Mixer, NoiseTexture};
 use crate::preset::Preset;
 use crate::raster::Paint;
 use crate::warp::WarpClock;
@@ -50,8 +50,21 @@ fn rect(list: &mut DrawList, [x0, y0, x1, y1]: [f32; 4], paint: Paint) {
 }
 
 fn composited(gpu: &Gpu, surface: &mut Surface, params: &FrameParams, uniforms: &[u8]) -> Vec<Rgb> {
+    read_with(&mut Mixer::new(gpu), gpu, surface, params, uniforms)
+}
+
+/// The display pass, read back through a mixer made earlier.
+fn read_with(
+    mixer: &mut Mixer,
+    gpu: &Gpu,
+    surface: &mut Surface,
+    params: &FrameParams,
+    uniforms: &[u8],
+) -> Vec<Rgb> {
+    let mut encoder = mixer.begin(gpu);
+    let picture = surface.present(gpu, params, uniforms, &mut encoder);
     let mut out = Vec::new();
-    surface.composite(gpu, params, uniforms, &mut out);
+    mixer.read(gpu, encoder, &picture, &mut out);
     out
 }
 
@@ -535,8 +548,9 @@ fn a_lost_device_fails_the_next_surface() {
     let Ok(gpu) = Gpu::new(7) else { return };
     let params = params("fDecay=1\n");
     let mut surface = Surface::new(&gpu, 8, 4, None, None).unwrap();
+    let mut mixer = Mixer::new(&gpu);
     gpu.device.destroy();
-    composited(&gpu, &mut surface, &params, &[]);
+    read_with(&mut mixer, &gpu, &mut surface, &params, &[]);
     let error = gpu.check().unwrap_err();
     assert!(error.0.contains("lost"), "{error}");
     assert!(Surface::new(&gpu, 8, 4, None, None).is_err());
