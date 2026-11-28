@@ -58,6 +58,8 @@ let info = engine.render_into(seconds_since_start, &mut rgba, 320 * 4)?;
 - `push_pcm` takes interleaved `f32` samples at any sample rate.
 - `load_preset` takes the text of a `.milk` file, or of a MilkDrop 3 `.milk2` double
   preset. Reading files is up to you.
+- A statement of preset code that does not compile is left out, and the rest of its
+  block still runs. `skipped` lists what a preset left out.
 
 ### Shader presets on the GPU
 

@@ -22,8 +22,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   and gives one id. Both presets run and mix through the blend pattern of the file, at
   its progress and direction; the 20 patterns that the MilkDrop 3 preset files use are
   known, and another name mixes evenly. `textures_needed` lists the textures of both
-  presets. A half that does not load fails the whole double, and the error names it
-  (`preset2/per_frame`). `ParseError::BrokenDouble` reports missing or misplaced
+  presets. A half that does not load fails the whole double, and the error names the
+  half. `ParseError::BrokenDouble` reports missing or misplaced
   `[PRESETn_BEGIN]` and `[PRESETn_END]` lines.
 - `Transition::Pattern` changes presets through a blend pattern, and `BlendPattern`
   names the patterns (`ALL`, `name`, `from_name`). In `ComfortMode::Photosensitive` it
@@ -34,8 +34,18 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   `textures_needed` lists the sprite images by file stem, and a sprite is drawn once
   its image is added.
 - The `contact_sheet` and `preset_sweep` examples also read `.milk2` files.
+- `Engine::skipped` lists the statements that `load_preset` left out of a preset, as
+  `Skipped` values with the block, the code and the error message.
 
 ### Changed
+
+- **Breaking:** `load_preset` loads a preset whose code has statements that do not
+  compile, where it returned `Error::Code`. Each block keeps the statements that
+  compile; a statement over several lines that does not compile keeps the lines that
+  compile alone. A block that only compiles with its lines run together, such as a
+  name split over two lines, loads that way also when another block has a bad
+  statement. The code also reads a lone `.` as 0, a C suffix after a number (`0.99l`),
+  `\\` comments and `_aboeq` with the other underscore comparisons.
 
 - **Breaking:** `Transition` is `#[non_exhaustive]`, so a `match` on it needs a
   wildcard arm.
