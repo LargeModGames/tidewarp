@@ -6,7 +6,7 @@ use std::fmt;
 use crate::audio::{Audio, WINDOW};
 use crate::canvas::{Canvas, Rgb};
 use crate::comfort::{ComfortMode, FlashLimiter, PHOTOSENSITIVE_BLEND_SECONDS};
-use crate::composite::{composite, write_rgba};
+use crate::composite::{composite, mix_into, write_rgba};
 use crate::custom_shape::ShapeRuntime;
 use crate::custom_wave::{WaveData, WaveRuntime};
 use crate::decor::{borders, motion_vectors};
@@ -450,6 +450,25 @@ impl Engine {
 
     /// Parses and compiles `.milk` preset text. Reading the file is up to the host.
     pub fn load_preset(&mut self, text: &str) -> Result<PresetId, Error> {
+        let slot = self
+            .templates
+            .iter()
+            .position(|s| s.template.is_none())
+            .unwrap_or(self.templates.len());
+        let id = PresetId {
+            slot,
+            generation: self.templates.get(slot).map_or(0, |s| s.generation),
+        };
+        let template = self.compile_template(text, self.preset_seed(id))?;
+        if slot == self.templates.len() {
+            self.templates.push(Slot::default());
+        }
+        self.templates[slot].template = Some(template);
+        Ok(id)
+    }
+
+    /// Parses and compiles one preset; `seed` makes its random texture picks.
+    fn compile_template(&self, text: &str, seed: u64) -> Result<Template, Error> {
         let preset = Preset::parse(text)?;
         let settings = Settings::from_preset(&preset);
         let scanned = || textures::sampled(&[&preset.warp_shader, &preset.comp_shader]);
@@ -477,19 +496,8 @@ impl Engine {
                 .and_then(|direct| compile(&direct).ok())
                 .ok_or(first)?,
         };
-        let slot = match self.templates.iter().position(|s| s.template.is_none()) {
-            Some(free) => free,
-            None => {
-                self.templates.push(Slot::default());
-                self.templates.len() - 1
-            }
-        };
-        let id = PresetId {
-            slot,
-            generation: self.templates[slot].generation,
-        };
-        let picks = textures::pick(&samplers, &self.texture_names, self.preset_seed(id));
-        self.templates[slot].template = Some(Template {
+        let picks = textures::pick(&samplers, &self.texture_names, seed);
+        Ok(Template {
             code,
             waves,
             shapes,
@@ -497,8 +505,7 @@ impl Engine {
             picks,
             #[cfg(feature = "gpu")]
             shaders,
-        });
-        Ok(id)
+        })
     }
 
     /// Offers texture names, such as the file stems of a texture folder, compared without
@@ -611,29 +618,7 @@ impl Engine {
             .slot(id)
             .and_then(|s| s.template.clone())
             .ok_or(Error::UnknownPreset)?;
-        let mut instance = Instance::new(id, template, &self.config, self.on_gpu());
-        #[cfg(feature = "gpu")]
-        if let Some(gpu) = self.gpu.as_ref() {
-            let user = instance
-                .template
-                .picks
-                .iter()
-                .filter_map(|(sampler, name)| {
-                    let copy = self.textures.get(name.as_ref()?)?.gpu.clone()?;
-                    Some((sampler.clone(), copy))
-                })
-                .collect();
-            let run = GpuRun::new(
-                gpu,
-                self.config.width,
-                self.config.height,
-                instance.template.shaders.clone(),
-                self.preset_seed(id),
-                &instance.template.settings,
-                user,
-            )?;
-            instance.gpu = Some(run);
-        }
+        let mut instance = self.instantiate(id, template, self.preset_seed(id))?;
         let inputs = self.inputs();
         instance.init(&inputs, &mut self.shared);
         let current = self.active.replace(instance);
@@ -662,6 +647,38 @@ impl Engine {
             _ => None,
         };
         Ok(())
+    }
+
+    /// A running copy of a loaded preset, with its GPU side on a GPU engine; `seed` makes
+    /// the random numbers of its shaders.
+    fn instantiate(&self, id: PresetId, template: Template, seed: u64) -> Result<Instance, Error> {
+        #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
+        let mut instance = Instance::new(id, template, &self.config, self.on_gpu());
+        #[cfg(not(feature = "gpu"))]
+        let _ = seed;
+        #[cfg(feature = "gpu")]
+        if let Some(gpu) = self.gpu.as_ref() {
+            let user = instance
+                .template
+                .picks
+                .iter()
+                .filter_map(|(sampler, name)| {
+                    let copy = self.textures.get(name.as_ref()?)?.gpu.clone()?;
+                    Some((sampler.clone(), copy))
+                })
+                .collect();
+            let run = GpuRun::new(
+                gpu,
+                self.config.width,
+                self.config.height,
+                instance.template.shaders.clone(),
+                seed,
+                &instance.template.settings,
+                user,
+            )?;
+            instance.gpu = Some(run);
+        }
+        Ok(instance)
     }
 
     /// Adds audio. `interleaved` holds `channels` samples per frame in `[-1, 1]`.
@@ -797,9 +814,7 @@ impl Engine {
         if let Some((old, elapsed, total)) = self.fading.as_mut() {
             old.display(&backend, &mut self.fade_colors);
             let t = (*elapsed / *total).clamp(0.0, 1.0) as f32;
-            for (new, old) in self.colors.iter_mut().zip(&self.fade_colors) {
-                *new = std::array::from_fn(|k| old[k] + (new[k] - old[k]) * t);
-            }
+            mix_into(&mut self.colors, &self.fade_colors, |_| t);
         }
         #[cfg(feature = "gpu")]
         if let Some(gpu) = self.gpu.as_ref() {

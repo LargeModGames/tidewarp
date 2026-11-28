@@ -54,6 +54,15 @@ pub(crate) fn composite(canvas: &Canvas, params: &FrameParams, out: &mut Vec<Rgb
     }
 }
 
+/// Lays `colors` over `under`: each pixel shows `colors` by its weight, 0 to 1, and `under`
+/// by the rest.
+pub(crate) fn mix_into(colors: &mut [Rgb], under: &[Rgb], weight: impl Fn(usize) -> f32) {
+    for (i, (color, under)) in colors.iter_mut().zip(under).enumerate() {
+        let t = weight(i);
+        *color = std::array::from_fn(|k| under[k] + (color[k] - under[k]) * t);
+    }
+}
+
 /// Writes colors as 8-bit RGBA rows, `stride` bytes apart, with alpha 255.
 pub(crate) fn write_rgba(colors: &[Rgb], width: usize, rgba: &mut [u8], stride: usize) {
     for (row, line) in colors.chunks(width).enumerate() {
@@ -136,6 +145,14 @@ mod tests {
         // Fully opaque echo flipped on x: the left column shows the right column.
         assert!((out[0][0] - 0.75).abs() < 1e-6);
         assert!((out[3][0] - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_mix_shows_each_pixel_by_its_weight() {
+        let mut colors = vec![[1.0, 0.5, 0.0]; 3];
+        let under = vec![[0.0, 0.5, 1.0]; 3];
+        mix_into(&mut colors, &under, |i| i as f32 / 2.0);
+        assert_eq!(colors, [[0.0, 0.5, 1.0], [0.5, 0.5, 0.5], [1.0, 0.5, 0.0]]);
     }
 
     #[test]
