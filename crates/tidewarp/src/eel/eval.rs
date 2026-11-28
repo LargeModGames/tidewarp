@@ -583,14 +583,7 @@ fn call1(f: Func1, x: f64, rng: &mut Rng) -> f64 {
         Func1::Ceil => x.ceil(),
         Func1::InvSqrt => 1.0 / x.sqrt(),
         Func1::Bnot => flag(x == 0.0),
-        Func1::Rand => {
-            let n = x.floor();
-            if n < 1.0 {
-                0.0
-            } else {
-                (rng.next_f64() * n).floor()
-            }
-        }
+        Func1::Rand => rng.next_f64() * x.floor().max(1.0),
     })
 }
 
@@ -882,13 +875,18 @@ mod tests {
     }
 
     #[test]
-    fn rand_returns_an_integer_below_its_argument() {
+    fn rand_returns_a_real_number_below_its_whole_argument_or_one() {
         let mut env = Env::new();
-        for _ in 0..200 {
-            let r = env.run("rand(4)");
-            assert!((0.0..4.0).contains(&r) && r.fract() == 0.0);
-        }
-        assert_eq!(env.run("rand(0.5)"), 0.0);
+        let draws: Vec<f64> = (0..200).map(|_| env.run("rand(4)")).collect();
+        assert!(draws.iter().all(|r| (0.0..4.0).contains(r)));
+        assert!(draws.iter().any(|r| r.fract() != 0.0));
+        let small: Vec<f64> = (0..200).map(|_| env.run("rand(0.5)")).collect();
+        assert!(small.iter().all(|r| (0.0..1.0).contains(r)));
+        assert!(small.iter().any(|r| *r > 0.5));
+        let floored: Vec<f64> = (0..200).map(|_| env.run("rand(1.9)")).collect();
+        assert!(floored.iter().all(|r| (0.0..1.0).contains(r)));
+        let coin = (0..200).filter(|_| env.run("above(rand(1), .5)") == 1.0);
+        assert!(coin.count() > 50);
     }
 
     #[test]

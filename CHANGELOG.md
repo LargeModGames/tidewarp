@@ -22,6 +22,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   that also sets `mv_a` keeps its `mv_a`.
 - A motion vector with `mv_l = 1` reaches where its point was one frame before, as in
   MilkDrop. It was four times as long.
+- `rand(x)` returns a real number from 0 up to `x` rounded down, or up to 1 when that
+  is less than 1, as in MilkDrop. It returned an integer.
 
 ## [0.3.0] - 2026-11-28
 
