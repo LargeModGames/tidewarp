@@ -1260,6 +1260,8 @@ mod tests {
     fn a_preset_that_splits_a_name_over_two_lines_still_loads() {
         let split = "[preset00]\nper_frame_1=wave_r = 0.5 + 0.5*sin(ti\nper_frame_2=me);\n";
         assert!(engine().load_preset(split).is_ok());
+        let commented = split.replace("per_frame_2=", "per_frame_2=\\\\note\nper_frame_3=");
+        assert!(engine().load_preset(&commented).is_ok());
         assert!(
             engine()
                 .load_preset("[preset00]\nper_frame_1=wave_r = (;\n")

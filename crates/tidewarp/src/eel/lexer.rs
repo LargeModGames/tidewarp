@@ -25,18 +25,24 @@ pub(crate) fn tokenize(source: &str) -> Result<Vec<(Token, usize)>, EelError> {
         let c = bytes[i];
         if c.is_ascii_whitespace() {
             i += 1;
-        } else if source[i..].starts_with("//") {
+        } else if source[i..].starts_with("//") || source[i..].starts_with("\\\\") {
             i = source[i..].find('\n').map_or(bytes.len(), |n| i + n);
         } else if source[i..].starts_with("/*") {
             i = source[i + 2..]
                 .find("*/")
                 .map_or(bytes.len(), |n| i + 2 + n + 2);
-        } else if c.is_ascii_digit()
-            || (c == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
-        {
+        } else if c.is_ascii_digit() || c == b'.' {
             let (value, len) = number(&source[i..]);
             tokens.push((Token::Num(value), i));
             i += len;
+            // A C suffix after a number, as in `0.99l` or `2e3f`, is a slip and is skipped.
+            if matches!(bytes.get(i), Some(b'f' | b'F' | b'l' | b'L'))
+                && !bytes
+                    .get(i + 1)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            {
+                i += 1;
+            }
         } else if c == b'$' {
             let (value, len) =
                 dollar(&source[i..]).ok_or_else(|| EelError::new("unknown $ constant", i))?;
@@ -63,7 +69,7 @@ pub(crate) fn tokenize(source: &str) -> Result<Vec<(Token, usize)>, EelError> {
     Ok(tokens)
 }
 
-/// Reads a decimal or `0x` hexadecimal number and returns it with its length.
+/// Reads a decimal or `0x` hexadecimal number and returns it with its length; a lone `.` is 0.
 fn number(text: &str) -> (f64, usize) {
     let bytes = text.as_bytes();
     if text.starts_with("0x") || text.starts_with("0X") {
@@ -223,5 +229,48 @@ mod tests {
     fn unknown_characters_are_errors() {
         assert!(tokenize("a # b").is_err());
         assert!(tokenize("$zz").is_err());
+    }
+
+    #[test]
+    fn a_lone_dot_reads_as_zero() {
+        assert_eq!(
+            kinds("a+.+1"),
+            vec![
+                Token::Ident("a".into()),
+                Token::Op("+"),
+                Token::Num(0.0),
+                Token::Op("+"),
+                Token::Num(1.0)
+            ]
+        );
+        assert_eq!(
+            kinds(".-53"),
+            vec![Token::Num(0.0), Token::Op("-"), Token::Num(53.0)]
+        );
+    }
+
+    #[test]
+    fn a_c_suffix_after_a_number_is_ignored_but_other_letters_are_not() {
+        assert_eq!(
+            kinds("0.99l,2e3f"),
+            vec![Token::Num(0.99), Token::Op(","), Token::Num(2000.0)]
+        );
+        assert_eq!(
+            kinds("2c 2fx"),
+            vec![
+                Token::Num(2.0),
+                Token::Ident("c".into()),
+                Token::Num(2.0),
+                Token::Ident("fx".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_double_backslash_starts_a_line_comment() {
+        assert_eq!(
+            kinds("a \\\\b=sin(b);\nc"),
+            vec![Token::Ident("a".into()), Token::Ident("c".into())]
+        );
     }
 }

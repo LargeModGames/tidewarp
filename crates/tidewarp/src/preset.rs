@@ -98,8 +98,8 @@ enum Block {
 pub(crate) enum Join {
     /// One line per numbered key.
     Lines,
-    /// The lines run together, without their `//` comments. Some presets split a name
-    /// or a number over two keys (`mid/11` then `99;`) and only load this way.
+    /// The lines run together, without their `//` and `\\` comments. Some presets split a
+    /// name or a number over two keys (`mid/11` then `99;`) and only load this way.
     Direct,
 }
 
@@ -187,10 +187,12 @@ impl Preset {
                 join == Join::Direct && !matches!(block, Block::WarpShader | Block::CompShader);
             let joined = numbered
                 .into_iter()
-                .map(|(_, text)| match text.find("//") {
-                    Some(at) if direct => text[..at].to_string(),
-                    _ => text,
-                })
+                .map(
+                    |(_, text)| match ["//", "\\\\"].iter().filter_map(|c| text.find(c)).min() {
+                        Some(at) if direct => text[..at].to_string(),
+                        _ => text,
+                    },
+                )
                 .collect::<Vec<_>>()
                 .join(if direct { "" } else { "\n" });
             *preset.block_text(block) = joined;
@@ -341,10 +343,10 @@ warp_2=`{ ret = 0; }\r\n";
 
     #[test]
     fn a_direct_join_runs_code_lines_together_without_comments() {
-        let text = "per_frame_1=x=mid/11\nper_frame_2=99; // note\nper_frame_3=y=1;\n\
-            warp_1=`a // keep\nwarp_2=`b\n";
+        let text = "per_frame_1=x=mid/11\nper_frame_2=99; // note\nper_frame_3=\\\\z=2;\n\
+            per_frame_4=y=1; \\\\ w\nwarp_1=`a // keep\nwarp_2=`b\n";
         let preset = Preset::parse_with(text, Join::Direct).unwrap();
-        assert_eq!(preset.per_frame, "x=mid/1199; y=1;");
+        assert_eq!(preset.per_frame, "x=mid/1199; y=1; ");
         assert_eq!(preset.warp_shader, "a // keep\nb");
     }
 
