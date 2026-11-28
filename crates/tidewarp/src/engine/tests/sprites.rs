@@ -51,20 +51,23 @@ fn a_sprite_of_a_double_goes_over_the_mix_or_into_both_presets_by_its_layer() {
 }
 
 #[test]
-fn sprite_code_that_does_not_compile_fails_the_load_and_names_the_sprite() {
+fn sprite_code_that_does_not_compile_is_skipped_and_names_the_sprite() {
     let mut engine = engine();
-    let bad = sprite("", "code_1=x = (;\n");
-    let err = engine.load_preset(&format!("{SIMPLE}{bad}")).unwrap_err();
-    assert!(
-        matches!(err, Error::Code { ref block, .. } if block == "sprite1"),
-        "{err}"
-    );
-    let text = double(SIMPLE, &format!("{SIMPLE}{bad}"), "");
-    let err = engine.load_preset(&text).unwrap_err();
-    assert!(
-        matches!(err, Error::Code { ref block, .. } if block == "preset2/sprite1"),
-        "{err}"
-    );
+    let bad = sprite("", "code_1=x = (;\ncode_2=a = 0.5;\n");
+    for (text, block) in [
+        (format!("{SIMPLE}{bad}"), "sprite1"),
+        (
+            double(SIMPLE, &format!("{SIMPLE}{bad}"), ""),
+            "preset2/sprite1",
+        ),
+        (double(SIMPLE, SIMPLE, &bad), "sprite1"),
+    ] {
+        let id = engine.load_preset(&text).unwrap();
+        let skipped = engine.skipped(id);
+        assert_eq!(skipped.len(), 1);
+        let skip = (skipped[0].block.as_str(), skipped[0].text.as_str());
+        assert_eq!(skip, (block, "x = (;"));
+    }
 }
 
 #[test]

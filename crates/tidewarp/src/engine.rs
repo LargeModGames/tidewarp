@@ -708,7 +708,9 @@ impl Engine {
                     .map_err(|e| e.in_half(2))?;
                 // A sprite of the double as a whole: layer 0 goes over the mix of the two
                 // presets, a higher layer into the image of both.
-                for (index, def) in double.sprites.into_iter().enumerate() {
+                for (index, mut def) in double.sprites.into_iter().enumerate() {
+                    let block = format!("sprite{}", index + 1);
+                    lenient(block, &mut def.code, None, &mut skipped);
                     let sprite = SpriteRuntime::compile(def, index + 1)?;
                     if sprite.def.layer == 0 {
                         template.over.push(sprite);
@@ -769,7 +771,15 @@ impl Engine {
         let sprites = sprites
             .into_iter()
             .enumerate()
-            .map(|(index, def)| SpriteRuntime::compile(def, index + 1))
+            .map(|(index, mut def)| {
+                lenient(
+                    format!("{half}sprite{}", index + 1),
+                    &mut def.code,
+                    None,
+                    skipped,
+                );
+                SpriteRuntime::compile(def, index + 1)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Template {
             code,
