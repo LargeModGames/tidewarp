@@ -1,4 +1,4 @@
-//! Renders presets from a folder on the GPU and writes one PNG with a grid of them.
+//! Renders `.milk` and `.milk2` presets from a folder on the GPU and writes one PNG with a grid of them.
 //!
 //! Usage: contact_sheet <preset folder> <out.png> [--count N] [--cols N] [--cell WxH]
 //!     [--seconds S] [--skip N] [--cells DIR] [--list FILE] [--wav FILE]
@@ -215,11 +215,11 @@ fn main() {
     }
     let texture_files = texture_files(&args.textures);
     let mut presets = Vec::new();
-    collect(&args.folder, &["milk"], &mut presets);
+    collect(&args.folder, &["milk", "milk2"], &mut presets);
     presets.sort();
     let presets: Vec<PathBuf> = presets.into_iter().skip(args.skip).collect();
     if presets.is_empty() {
-        eprintln!("no .milk files under {}", args.folder.display());
+        eprintln!("no .milk or .milk2 files under {}", args.folder.display());
         std::process::exit(1);
     }
     let count = args.count.min(presets.len());

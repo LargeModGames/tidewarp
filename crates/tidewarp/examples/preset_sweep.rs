@@ -1,4 +1,4 @@
-//! Plays every `.milk` preset under the given folders for a few seconds on the GPU and
+//! Plays every `.milk` and `.milk2` preset under the given folders for a few seconds on the GPU and
 //! reports what fails: load errors, switch errors, panics, render errors, black or frozen
 //! images, and slow frames. It writes one CSV line per preset and prints the failure
 //! groups.
@@ -72,7 +72,7 @@ fn main() {
 
     let mut presets = Vec::new();
     for folder in &folders {
-        collect(folder, &["milk"], &mut presets);
+        collect(folder, &["milk", "milk2"], &mut presets);
     }
     presets.sort();
     let mine: Vec<&PathBuf> = presets
