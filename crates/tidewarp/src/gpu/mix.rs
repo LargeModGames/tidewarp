@@ -5,7 +5,7 @@ use super::surface::{read_back, render_pass};
 use super::{Gpu, GpuError};
 use crate::canvas::Rgb;
 
-const UNIFORM_BYTES: u64 = 16;
+const UNIFORM_BYTES: u64 = 8;
 
 /// A full image on the GPU: the display output of a preset, or a mix of two pictures.
 #[derive(Debug, Clone)]
@@ -41,13 +41,37 @@ impl Picture {
 pub(crate) enum Weight<'a> {
     /// The same share all over the image, 0 to 1.
     Even(f32),
-    /// Through a blend pattern: the top picture shows where `field` is below `threshold`,
-    /// with a soft edge of `edge` to each side (`blend::weight`).
-    Pattern {
-        field: &'a wgpu::TextureView,
-        threshold: f32,
-        edge: f32,
-    },
+    /// Through a blend pattern: the share of the top picture at the mesh vertices of
+    /// `blend::Mask`.
+    Pattern(&'a wgpu::TextureView),
+}
+
+/// A grid of floats on the GPU, row by row from the top.
+#[derive(Debug)]
+pub(crate) struct Field {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+impl Field {
+    pub(crate) fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
+
+    /// Replaces the values; `values` has one float per place of the field.
+    pub(crate) fn write(&self, gpu: &Gpu, values: &[f32]) {
+        let size = self.texture.size();
+        gpu.queue.write_texture(
+            self.texture.as_image_copy(),
+            bytemuck::cast_slice(values),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size.width * 4),
+                rows_per_image: Some(size.height),
+            },
+            size,
+        );
+    }
 }
 
 /// The target of one mix in a frame, with the uniforms of that mix.
@@ -61,7 +85,7 @@ pub(crate) struct Mixer {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     /// Bound when a mix has one weight for the whole image.
-    no_field: wgpu::TextureView,
+    no_field: Field,
     size: [u32; 2],
     slots: Vec<Slot>,
     used: usize,
@@ -151,12 +175,8 @@ impl Mixer {
         let slot = &self.slots[self.used];
         self.used += 1;
         let (uniforms, field) = match weight {
-            Weight::Even(share) => ([0.0, 1.0, share.clamp(0.0, 1.0), 0.0], &self.no_field),
-            Weight::Pattern {
-                field,
-                threshold,
-                edge,
-            } => ([threshold, edge, 0.0, 1.0], field),
+            Weight::Even(share) => ([share.clamp(0.0, 1.0), 0.0], self.no_field.view()),
+            Weight::Pattern(field) => ([0.0, 1.0], field),
         };
         gpu.queue
             .write_buffer(&slot.uniform, 0, bytemuck::cast_slice(&uniforms));
@@ -236,20 +256,15 @@ fn readback(gpu: &Gpu, [width, height]: [u32; 2]) -> (wgpu::Buffer, u32) {
     (buffer, row_bytes)
 }
 
-/// A texture of one float per pixel, row by row from the top.
-pub(super) fn field_texture(
-    gpu: &Gpu,
-    [width, height]: [u32; 2],
-    values: &[f32],
-) -> wgpu::TextureView {
-    let size = wgpu::Extent3d {
-        width,
-        height,
-        depth_or_array_layers: 1,
-    };
+/// A field of `size` that holds `values`.
+pub(super) fn field_texture(gpu: &Gpu, [width, height]: [u32; 2], values: &[f32]) -> Field {
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: None,
-        size,
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -257,15 +272,10 @@ pub(super) fn field_texture(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    gpu.queue.write_texture(
-        texture.as_image_copy(),
-        bytemuck::cast_slice(values),
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(width * 4),
-            rows_per_image: Some(height),
-        },
-        size,
-    );
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
+    let field = Field {
+        view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+        texture,
+    };
+    field.write(gpu, values);
+    field
 }

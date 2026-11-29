@@ -211,17 +211,22 @@ fn white_side(rgba: &[u8]) -> (f32, bool) {
 
 #[test]
 fn a_pattern_puts_the_second_preset_on_its_side_of_the_image() {
-    // A side at angle 0 is an edge that moves from left to right.
-    let header = |direction: i32| {
+    // A side wipe shows the second preset on the right at random_1 = 0 and on the left
+    // at 0.5, whatever the direction is.
+    let header = |random_1: f32, direction: i32| {
         format!(
             "blending_pattern=side\nblending_progress=0.3\nblending_direction={direction}\n\
-             random_1=0\n"
+             random_1={random_1}\n"
         )
     };
-    let (share, left) = white_side(&frames(&double(&header(-1), BLACK, WHITE), 3));
-    assert!((share - 0.3).abs() <= 0.03 && left, "{share} {left}");
-    let (share, left) = white_side(&frames(&double(&header(1), BLACK, WHITE), 3));
-    assert!((share - 0.3).abs() <= 0.03 && !left, "{share} {left}");
+    for direction in [1, -1] {
+        let right = double(&header(0.0, direction), BLACK, WHITE);
+        let (share, left) = white_side(&frames(&right, 3));
+        assert!((share - 0.17).abs() <= 0.03 && !left, "{share} {left}");
+        let other = double(&header(0.5, direction), BLACK, WHITE);
+        let (share, left) = white_side(&frames(&other, 3));
+        assert!((share - 0.17).abs() <= 0.03 && left, "{share} {left}");
+    }
 }
 
 #[cfg(feature = "gpu")]
@@ -246,7 +251,7 @@ fn the_gpu_mixes_a_pattern_like_the_cpu() {
         BlendPattern::Snail,
     ] {
         let header = format!(
-            "blending_pattern={}\nblending_progress=0.4\nblending_direction=-1\n\
+            "blending_pattern={}\nblending_progress=0.5\nblending_direction=-1\n\
              random_1=0.2\nrandom_2=0.9\n",
             pattern.name()
         );
@@ -259,7 +264,7 @@ fn the_gpu_mixes_a_pattern_like_the_cpu() {
 
         let mut mask = Mask::new(Some(pattern), true, [0.2, 0.9, 0.5, 0.5, 0.5]);
         let mut expected = vec![[1.0; 3]; 64 * 36];
-        mask.mix_into(&mut expected, &[[0.0; 3]; 64 * 36], [64, 36], 0.4);
+        mask.mix_into(&mut expected, &[[0.0; 3]; 64 * 36], [64, 36], 0.5);
         let off = rgba
             .chunks(4)
             .zip(&expected)

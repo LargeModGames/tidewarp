@@ -98,8 +98,10 @@ pub enum Transition {
         pattern: BlendPattern,
         /// How long the change takes.
         seconds: f64,
-        /// Grow the new preset from the inside of the pattern, such as the middle of a
-        /// circle; otherwise it comes from the outside.
+        /// Turn the pattern around, as `blending_direction=-1` does in a `.milk2` file:
+        /// the new preset then grows from the middle of a circle and not from the
+        /// corners. Only `Cercle`, `Triangle`, `Patches` and `Corner` have two
+        /// directions; the others ignore this.
         inward: bool,
     },
 }

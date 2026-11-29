@@ -36,9 +36,9 @@ fn a_pattern_transition_brings_the_new_preset_in_through_the_pattern() {
     engine.switch_to(white, Transition::Cut).unwrap();
     render(&mut engine, 0.0);
     engine.switch_to(dark, vertical(1.0)).unwrap();
-    // Halfway, the new preset has come in from the left up to the middle.
+    // Halfway, the new preset has come in from the right up to the middle.
     let half = steps(&mut engine, 1, 30);
-    assert_eq!((at(&half, 8), at(&half, 56)), (0, 255));
+    assert_eq!((at(&half, 8), at(&half, 56)), (255, 0));
     assert!(engine.fading.is_some());
     let done = steps(&mut engine, 31, 61);
     assert!(engine.fading.is_none());
@@ -68,7 +68,7 @@ fn the_photosensitive_mode_turns_a_pattern_into_a_slow_even_blend() {
     engine.switch_to(dark, vertical(1.0)).unwrap();
     let fade = engine.fading.as_mut().unwrap();
     assert!(fade.total >= PHOTOSENSITIVE_BLEND_SECONDS);
-    assert!(fade.mask.field([64, 36]).is_none());
+    assert!(fade.mask.weights([64, 36], 0.5).is_none());
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn a_pattern_transition_runs_on_the_gpu() {
     render(&mut engine, 0.0);
     engine.switch_to(dark, vertical(1.0)).unwrap();
     let half = steps(&mut engine, 1, 30);
-    assert_eq!((at(&half, 8), at(&half, 56)), (0, 255));
+    assert_eq!((at(&half, 8), at(&half, 56)), (255, 0));
     let done = steps(&mut engine, 31, 61);
     assert!(done.chunks(4).all(|p| p[0] == 0));
 }

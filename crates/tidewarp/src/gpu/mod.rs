@@ -11,7 +11,7 @@ mod surface;
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-pub(crate) use mix::{Mixer, Picture, Weight};
+pub(crate) use mix::{Field, Mixer, Picture, Weight};
 pub(crate) use sprite::SpriteQuad;
 pub(crate) use surface::Surface;
 
@@ -292,8 +292,8 @@ impl Gpu {
             .draw(self, encoder, target, quads);
     }
 
-    /// Uploads the field of a blend pattern, one value per pixel of an image of `size`.
-    pub(crate) fn field(&self, size: [usize; 2], values: &[f32]) -> wgpu::TextureView {
+    /// Uploads the shares of a blend pattern, one value per place of a grid of `size`.
+    pub(crate) fn field(&self, size: [usize; 2], values: &[f32]) -> Field {
         mix::field_texture(self, size.map(|side| side as u32), values)
     }
 

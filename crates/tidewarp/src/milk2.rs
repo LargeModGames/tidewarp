@@ -20,9 +20,9 @@ pub(crate) struct Double<'a> {
 pub(crate) struct Mix {
     /// `None` for a name this version does not know: an even mix all over the image.
     pub(crate) pattern: Option<BlendPattern>,
-    /// The share of the second preset, 0 to 1.
+    /// How far the blend from the first preset to the second has come, 0 to 1.
     pub(crate) progress: f32,
-    /// `blending_direction=-1`: the second preset grows from the inside.
+    /// `blending_direction=-1`: turns the patterns that have two directions around.
     pub(crate) inward: bool,
     pub(crate) random: [f32; 5],
 }
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn a_missing_header_gives_the_defaults_and_an_unknown_pattern_is_none() {
-        let text = "blending_pattern=cross2\nblending_progress=7\nrandom_9=0.1\n\
+        let text = "blending_pattern=cross3\nblending_progress=7\nrandom_9=0.1\n\
             [PRESET1_BEGIN]\nzoom=1\n[PRESET1_END]\n[PRESET2_BEGIN]\nzoom=2\n[PRESET2_END]\n";
         assert_eq!(
             double(text).mix,

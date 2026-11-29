@@ -163,18 +163,29 @@ engine.switch_to(
 )?;
 ```
 
-`BlendPattern::ALL` lists the 20 patterns, and `BlendPattern::from_name` reads the names
-that `.milk2` files use. In `ComfortMode::Photosensitive` a pattern change is a slow
-cross-fade instead.
+`BlendPattern::ALL` lists the 30 patterns, and `BlendPattern::from_name` reads the names
+that `.milk2` files use. `inward` turns `Cercle`, `Triangle`, `Patches` and `Corner`
+around, as `blending_direction=-1` does; the other patterns have one direction. In
+`ComfortMode::Photosensitive` a pattern change is a slow cross-fade instead.
+
+The patterns are measured on captures of MilkDrop 3.37, with a black and a white preset
+as the two halves: where each pattern puts the second preset at a given progress, how
+wide its soft edge is, and what the five `random_n` values and the direction of a
+`.milk2` file change. Like MilkDrop 3, tidewarp sets the weight at the 32 by 24 vertices
+of a mesh that is finer toward the middle, so a thin shape shows the mesh. The patterns
+follow the shape of the image as they do there, measured in wide, square and upright
+windows; MilkDrop 3 measures both sides of the image rounded up to a multiple of 16, and
+so does tidewarp. In an upright image MilkDrop 3 moves the four straight wipes off the
+middle; tidewarp keeps them in the middle. `plasma3` is measured in part only and drawn like `plasma2`.
 
 MilkDrop 3 presets can also draw sprites: images with a place, a size, a blend mode and
 code. A sprite image is a texture like the others: `textures_needed` lists it by its
 file stem (`sprites\Mandala1.png` is `mandala1`), and the sprite is drawn once you have
 added it. Sprites are drawn on the GPU only.
 
-The shapes of the patterns, the sprite blend modes 5 to 10 and the meaning of the
-`Sprite*` keys are worked out from the preset files and the public MilkDrop 3 notes,
-without MilkDrop 3 as a reference, so they can look different from MilkDrop 3.
+The sprite blend modes 5 to 10 and the meaning of the `Sprite*` keys are worked out
+from the preset files and the public MilkDrop 3 notes, without MilkDrop 3 as a
+reference, so they can look different from MilkDrop 3.
 
 ### In a terminal
 
@@ -197,7 +208,7 @@ tidewarp-term = "0.3"
   with the `FFTAttack` and `FFTDecay` keys.
 - Disk textures by name and the `sampler_rand00` to `sampler_rand15` samplers, from
   images the host adds (feature `gpu`; decoding with feature `textures`).
-- MilkDrop 3 double presets (`.milk2`) with the 20 blend patterns of its preset files.
+- MilkDrop 3 double presets (`.milk2`) with its 30 blend patterns, measured on MilkDrop 3.
 - MilkDrop 3 sprites in `.milk` and `.milk2` files (feature `gpu`).
 - Blends between presets, as a cross-fade or through a blend pattern.
 - `ComfortMode::Off` (the default: presets as written) and

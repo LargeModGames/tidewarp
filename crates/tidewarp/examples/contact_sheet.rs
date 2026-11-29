@@ -6,7 +6,8 @@
 //!     [--textures DIR]
 //!
 //! The presets are spread evenly over the sorted folder, so a run shows a sample of
-//! the whole collection. A legend with the name of each cell goes to stdout.
+//! the whole collection. A legend with the name of each cell goes to stdout. An `out.png`
+//! of `-` writes no grid, for a run that only wants the cells.
 //! `--cells` also writes each cell as `NN.png`, `--list` writes the chosen preset
 //! paths one per line, and `--wav` writes the test music, so another player can
 //! render the same presets with the same sound for a side-by-side comparison.
@@ -29,7 +30,7 @@ const GAP: usize = 4;
 
 struct Args {
     folder: PathBuf,
-    out: PathBuf,
+    out: Option<PathBuf>,
     count: usize,
     cols: usize,
     cell: (usize, usize),
@@ -49,7 +50,7 @@ fn parse_args() -> Option<Args> {
     let mut it = std::env::args().skip(1);
     let mut args = Args {
         folder: it.next()?.into(),
-        out: it.next()?.into(),
+        out: Some(it.next()?).filter(|out| out != "-").map(PathBuf::from),
         count: 24,
         cols: 6,
         cell: (320, 180),
@@ -289,16 +290,18 @@ fn main() {
     let per_preset = snapshots.len();
     let rows = (count * per_preset).div_ceil(cols);
     let (sheet_w, sheet_h) = (cols * cw + (cols + 1) * GAP, rows * ch + (rows + 1) * GAP);
-    let mut sheet = vec![24u8; sheet_w * sheet_h * 3];
+    let mut sheet = vec![24u8; args.out.as_ref().map_or(0, |_| sheet_w * sheet_h * 3)];
     let mut rgba = vec![0u8; cw * ch * 4];
     let mut place = |rgba: &[u8], cell: usize| {
         let (row, col) = (cell / cols, cell % cols);
         let (x0, y0) = (GAP + col * (cw + GAP), GAP + row * (ch + GAP));
-        for y in 0..ch {
-            for x in 0..cw {
-                let s = (y * cw + x) * 4;
-                let d = ((y0 + y) * sheet_w + x0 + x) * 3;
-                sheet[d..d + 3].copy_from_slice(&rgba[s..s + 3]);
+        if !sheet.is_empty() {
+            for y in 0..ch {
+                for x in 0..cw {
+                    let s = (y * cw + x) * 4;
+                    let d = ((y0 + y) * sheet_w + x0 + x) * 3;
+                    sheet[d..d + 3].copy_from_slice(&rgba[s..s + 3]);
+                }
             }
         }
         if let Some(dir) = &args.cells {
@@ -385,11 +388,13 @@ fn main() {
         "{count} presets, {steps} steps each, {:.1}s",
         started.elapsed().as_secs_f64()
     );
-    if let Err(e) = std::fs::write(&args.out, png(sheet_w, sheet_h, &sheet)) {
-        eprintln!("cannot write {}: {e}", args.out.display());
-        std::process::exit(1);
+    if let Some(out) = &args.out {
+        if let Err(e) = std::fs::write(out, png(sheet_w, sheet_h, &sheet)) {
+            eprintln!("cannot write {}: {e}", out.display());
+            std::process::exit(1);
+        }
+        println!("wrote {}", out.display());
     }
-    println!("wrote {}", args.out.display());
     if let Some(path) = &args.stats
         && let Err(e) = std::fs::write(path, csv)
     {

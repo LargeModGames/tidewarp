@@ -6,6 +6,50 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+### Added
+
+- `contact_sheet <folder> - --cells DIR` writes only the cell images and no grid, so a
+  run over hundreds of presets at a large cell size does not build one huge PNG.
+- Ten more blend patterns that MilkDrop 3 knows: `BlendPattern::Checkerboard`,
+  `Bubbles`, `Stars2`, `Cisor`, `Wave`, `LinesHorizontal`, `Clock`, `Nuclear`, `Cross`
+  and `Cross2`. A `.milk2` file with one of these names no longer mixes evenly, and
+  `BlendPattern::ALL` has 30 entries.
+
+### Changed
+
+- The blend patterns of double presets and of `Transition::Pattern` look as in
+  MilkDrop 3. Every pattern is measured on captures of MilkDrop 3.37 with a black and a
+  white preset; before, the shapes were guessed from the pattern names. On 344 probe
+  doubles the mean difference to MilkDrop 3 fell from 38% to 1% of the full range.
+  - The weight of the second preset is set at the 32 by 24 vertices of the mesh that
+    MilkDrop 3 mixes on and runs straight between them, so edges are soft and wide and
+    thin shapes show the mesh, as they do there.
+  - `blending_progress` moves a soft edge and no hard threshold: a wipe that covered
+    23% of the image at progress 0.25 now covers 8%, as in MilkDrop 3.
+  - `blending_direction` turns only `cercle`, `triangle`, `patches` and `corner`
+    around. The other patterns ignore it, and so does `inward` of `Transition::Pattern`.
+  - `random_1` and `random_2` set the width of the soft edge of most patterns.
+    `random_1` is also the angle of `side` and the number of stripes of
+    `linesvertical`, and `random_2` no longer does nothing for `side`.
+  - `horizontal` brings the second preset in from the top and `vertical` from the right,
+    in both directions. `side` at `random_1=0` starts on the right.
+  - `zoom` is an even mix. `triangle` is a diamond, `stars` five rays, `donuts` one
+    ring, `patches` soft blobs, `arrow` a round tip from the right, and `corner` a
+    circle around a point in the lower left. The snails are soft spirals that show only
+    near progress 0.5.
+  - A plasma is a few large lobes that the five randoms shape, and it is flat when all
+    five are 0.5. Each random adds a field that is stored as MilkDrop 3 has it at the
+    mesh vertices. `plasma3` is measured in part only and drawn like `plasma2`.
+  - `random_1` moves the `bubbles` sideways, one whole turn every 0.063; `random_3` and
+    `random_4` move them a little.
+  - The patterns follow the shape of the image as in MilkDrop 3, measured in 16:9, 4:3,
+    8:3, square and upright windows. Round shapes stay round, `checkerboard`, `bubbles`
+    and `side` count from a corner or an edge of the image, and a plasma with `random_2`
+    off 0.5 changes with the shape. MilkDrop 3 measures both sides of the image rounded
+    up to a multiple of 16, and tidewarp does the same: a 640x360 image counts as
+    640x368. One difference is kept: in an upright image MilkDrop 3 moves `vertical`,
+    `horizontal`, `curtain` and `side` off the middle, and tidewarp leaves them there.
+
 ### Fixed
 
 - A custom shape has its first corner at `ang` plus 45 degrees, and a larger `ang`
@@ -50,6 +94,7 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   clockwise from 0 to 2 pi. Both are round on any screen shape. They were stretched
   with the screen, so a shader's circle came out as an oval, and the jump of `ang`
   drew a streak across half the screen.
+
 
 ## [0.3.1] - 2026-11-28
 
