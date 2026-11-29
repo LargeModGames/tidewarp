@@ -561,16 +561,66 @@ fn a_lost_device_fails_the_next_surface() {
 }
 
 #[test]
-fn grid_inputs_follow_the_per_vertex_equations() {
-    let (rad, ang) = rad_ang([0.5, 0.0]);
-    assert!((rad - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
-    assert!((ang - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
-    assert!((rad_ang([0.0, 1.0]).0 - 1.0).abs() < 1e-6);
-    let (a, b) = (hue([0.0, 0.0], 0.0), hue([1.0, 1.0], 0.0));
-    assert_ne!(a, b);
-    assert!(a.iter().chain(&b).all(|c| (0.2..=1.0).contains(c)));
-    let later = hue([0.0, 0.0], 1.0);
-    assert!((0..3).all(|k| (later[k] - a[k]).abs() < 0.2));
+fn grid_inputs_match_milkdrop_2_captures() {
+    use std::f32::consts::PI;
+    // (shader, canvas, pixel, rad, ang) read from Milkwave frames of shaders that show
+    // rad and ang.
+    let samples = [
+        (Polar::Warp, [640.0, 400.0], [576, 205], 0.800, -0.025),
+        (Polar::Warp, [640.0, 400.0], [320, 40], 0.500, 1.565),
+        (Polar::Warp, [640.0, 400.0], [64, 40], 0.943, 2.587),
+        (Polar::Warp, [480.0, 480.0], [432, 432], 1.131, -0.788),
+        (Polar::Comp, [640.0, 400.0], [576, 205], 0.679, 0.025),
+        (Polar::Comp, [640.0, 400.0], [320, 40], 0.423, 4.706),
+        (Polar::Comp, [640.0, 400.0], [64, 40], 0.800, 3.720),
+        (Polar::Comp, [480.0, 480.0], [432, 432], 0.805, 0.776),
+    ];
+    for (polar, size, pixel, want_rad, want_ang) in samples {
+        let p = [0, 1].map(|k| (f64::from(pixel[k]) + 0.5) / size[k]);
+        let (rad, ang) = rad_ang(polar, p, size, false);
+        assert!(
+            (rad - want_rad).abs() < 0.01,
+            "{polar:?} {pixel:?}: rad {rad}"
+        );
+        assert!(
+            (ang - want_ang).abs() < 0.03,
+            "{polar:?} {pixel:?}: ang {ang}"
+        );
+    }
+    let tall = [360.0, 640.0];
+    assert!((rad_ang(Polar::Warp, [0.5, 0.0], tall, false).0 - 1.0).abs() < 1e-6);
+    assert!((rad_ang(Polar::Comp, [0.0, 1.0], tall, false).0 - 1.0).abs() < 1e-6);
+    // The middle row is a point of the cells above it and of the cells below it.
+    let wide = [640.0, 360.0];
+    assert_eq!(rad_ang(Polar::Warp, [0.0, 0.5], wide, false).1, PI);
+    assert_eq!(rad_ang(Polar::Warp, [0.0, 0.5], wide, true).1, -PI);
+    assert_eq!(rad_ang(Polar::Comp, [1.0, 0.5], wide, false).1, 2.0 * PI);
+    assert_eq!(rad_ang(Polar::Comp, [1.0, 0.5], wide, true).1, 0.0);
+}
+
+#[test]
+fn hue_matches_milkdrop_2_captures() {
+    // (time, point, color) read from Milkwave frames of a comp shader that shows hue_shader.
+    let samples = [
+        (5.027, [0.0, 0.0], [1.000, 0.866, 0.685]),
+        (5.027, [1.0, 1.0], [0.858, 0.803, 1.000]),
+        (5.027, [0.25, 0.25], [0.906, 0.882, 0.819]),
+        (20.031, [0.0, 0.0], [0.984, 1.000, 0.724]),
+        (45.043, [1.0, 1.0], [1.000, 0.740, 0.740]),
+        (90.039, [0.25, 0.25], [0.937, 0.835, 0.929]),
+    ];
+    for (time, p, want) in samples {
+        let got = hue(p, &hue_corners(time));
+        for k in 0..3 {
+            assert!(
+                (got[k] - want[k]).abs() < 0.03,
+                "t {time} at {p:?}: {got:?} vs {want:?}"
+            );
+        }
+    }
+    let corner = hue([1.0, 0.0], &hue_corners(12.0));
+    assert!((corner.iter().fold(0.0f32, |a, &c| a.max(c)) - 1.0).abs() < 1e-6);
+    assert!(corner.iter().all(|&c| c > 0.64));
 }
 
 #[test]

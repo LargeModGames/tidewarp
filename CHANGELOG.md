@@ -6,6 +6,51 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+### Fixed
+
+- A custom shape has its first corner at `ang` plus 45 degrees, and a larger `ang`
+  turns it clockwise, as in MilkDrop. A square with `ang = 0` stood on a corner and a
+  triangle was turned about 30 degrees.
+- Wave modes 6 and 7 draw level lines that `wave_mystery` turns (1 is a quarter turn)
+  and `wave_x` moves up or down, as in MilkDrop. Mode 7 puts its two lines `wave_y`
+  squared apart, the left channel on top. Both modes drew upright lines.
+- `hue_shader` gives each screen corner its own slowly changing color, near white with
+  the largest channel at 1, blended across the screen, as in MilkDrop. It was a
+  saturated rainbow ramp, so `pow(hue_shader, 8)` came out far too dark.
+- Motion vectors sit where MilkDrop puts them: `floor(n)` per axis, offset by `mv_dx`
+  and `mv_dy`, with the ones off screen left out, and each shows the motion of the
+  point mirrored top to bottom, as in MilkDrop. A 4 by 3 grid draws 3 by 2.
+- `bass`, `mid` and `treb` move like MilkDrop's: each follows the frequency-weighted
+  amplitude of its band in the newest frame of sound, so `mid` and `treb` jump on
+  hi-hats, and a level can reach 32. The `_att` levels close 80 % of the gap to a higher
+  level per 1/30 s and 50 % of the gap to a lower one, at any frame rate.
+- `bModWaveAlphaByVolume` multiplies the wave's alpha by `(volume - fModWaveAlphaStart)
+  / (fModWaveAlphaEnd - fModWaveAlphaStart)` with no cap at 1, as in MilkDrop: a loud
+  frame draws a faint wave (`fWaveAlpha` 0.1) at up to full strength, and an end below
+  the start fades the wave as the sound gets louder. The factor stopped at 1, which
+  left such presets nearly black.
+- `zoom` zooms about the screen center whatever `cx` and `cy` say, as in MilkDrop. Only
+  `rot`, `sx` and `sy` turn and stretch about `(cx, cy)`, and the offsets of `cx`, `cy`,
+  `dx` and `dy` are measured in units of the longer side of the screen.
+- The built-in warp effect (`warp`, `fWarpScale`, `fWarpAnimSpeed`) moves the image as
+  far and along the same drifting waves as in MilkDrop. It moved it about seven times
+  too little, along slow waves.
+- `fZoomExponent` bends the zoom as in MilkDrop: the zoom is raised to
+  `zoomexp^(2 rad - 1)`.
+- `fZoomExponent` and `zoomexp` have no limit, as in MilkDrop: the power the zoom is
+  raised to was capped at 8, which showed with an exponent near 0 or above about 10. An
+  exponent of 0 pulls a disc of `rad` 0.5 into the center point and leaves the rest
+  still. A negative exponent fills the warped image with the color of the frame
+  corners unless `zoom` is 1; it was read as its positive value.
+- Per-vertex code sees MilkDrop's `x`, `y`, `rad` and `ang`: `x` and `y` are measured in
+  units of the longer side around the center, `rad` is 1 at the middle of the two
+  short edges, and `ang` runs from -pi to pi.
+- A warp shader sees the same `rad` and `ang` as per-vertex code, and a comp shader sees
+  MilkDrop's own pair: a `rad` of 1 at the screen corners and an `ang` that runs
+  clockwise from 0 to 2 pi. Both are round on any screen shape. They were stretched
+  with the screen, so a shader's circle came out as an oval, and the jump of `ang`
+  drew a streak across half the screen.
+
 ## [0.3.1] - 2026-11-28
 
 ### Changed

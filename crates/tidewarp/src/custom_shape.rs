@@ -189,12 +189,16 @@ fn draw_shape(list: &mut DrawList, v: &[f64; 22], pixels: &mut u64) {
     if !(center[0].is_finite() && center[1].is_finite() && radius.is_finite()) {
         return;
     }
+    // As measured on MilkDrop 2: the first corner sits at ang + 45 degrees and a larger
+    // ang turns the shape clockwise on screen.
     let rim: Vec<[f32; 2]> = (0..=sides)
         .map(|k| {
-            let angle = get(S::Ang) as f32 + k as f32 * std::f32::consts::TAU / sides as f32;
+            let angle = get(S::Ang) as f32
+                + std::f32::consts::FRAC_PI_4
+                + k as f32 * std::f32::consts::TAU / sides as f32;
             [
                 center[0] + radius * angle.cos(),
-                center[1] - radius * angle.sin(),
+                center[1] + radius * angle.sin(),
             ]
         })
         .collect();
@@ -313,10 +317,29 @@ mod tests {
 
     #[test]
     fn a_negative_rad_draws_the_shape_point_reflected() {
-        let mut s = shape("shapecode_0_sides=3\nshapecode_0_rad=-0.4\n");
-        let canvas = draw(&mut s, &Canvas::new(100, 100));
-        assert!(canvas.get(35, 50)[0] > 0.0);
-        assert_eq!(canvas.get(65, 50), [0.0; 3]);
+        let filled = |rad: &str, x, y| {
+            let mut s = shape(&format!(
+                "shapecode_0_sides=3\nshapecode_0_rad={rad}\nshapecode_0_a2=1\n"
+            ));
+            draw(&mut s, &Canvas::new(100, 100)).get(x, y)[0] > 0.0
+        };
+        assert!(filled("0.4", 61, 61) && !filled("0.4", 39, 39));
+        assert!(filled("-0.4", 39, 39) && !filled("-0.4", 61, 61));
+    }
+
+    #[test]
+    fn the_first_corner_sits_at_ang_plus_45_degrees_turning_clockwise() {
+        let filled = |sides: u32, ang: f32, x, y| {
+            let mut s = shape(&format!(
+                "shapecode_0_sides={sides}\nshapecode_0_ang={ang}\nshapecode_0_rad=0.4\nshapecode_0_a2=1\n"
+            ));
+            draw(&mut s, &Canvas::new(100, 100)).get(x, y)[0] > 0.0
+        };
+        // A square with ang = 0 stands on its side: corners on the diagonals.
+        assert!(filled(4, 0.0, 63, 63) && !filled(4, 0.0, 68, 50));
+        // A triangle with ang = 45 degrees points straight down.
+        let down = std::f32::consts::FRAC_PI_4;
+        assert!(filled(3, down, 50, 67) && !filled(3, down, 50, 33));
     }
 
     #[test]

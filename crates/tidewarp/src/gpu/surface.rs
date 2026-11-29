@@ -197,9 +197,11 @@ impl Surface {
         if self.warp_grid.cells != (cols, rows) {
             self.warp_grid = Grid::new(gpu, cols, rows);
         }
-        self.warp_grid.write(&gpu.queue, time, |col, row| {
-            (mesh.position(col, row), mesh.source(col, row))
-        });
+        let size = self.targets.size();
+        self.warp_grid
+            .write(&gpu.queue, time, Polar::Warp, size, |col, row| {
+                (mesh.position(col, row), mesh.source(col, row))
+            });
         if self.warp.builtin {
             let uniforms = builtin_warp_uniforms(params);
             self.warp.write(&gpu.queue, bytemuck::cast_slice(&uniforms));
@@ -249,10 +251,12 @@ impl Surface {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Picture {
         let time = self.steps as f64 * STEP_SECONDS;
-        self.comp_grid.write(&gpu.queue, time, |col, row| {
-            let p = grid_position(COMP_CELLS, col, row);
-            (p, p)
-        });
+        let size = self.targets.size();
+        self.comp_grid
+            .write(&gpu.queue, time, Polar::Comp, size, |col, row| {
+                let p = grid_position(COMP_CELLS, col, row);
+                (p, p)
+            });
         if self.comp.builtin {
             let uniforms = builtin_comp_uniforms(params);
             self.comp.write(&gpu.queue, bytemuck::cast_slice(&uniforms));
@@ -375,6 +379,11 @@ struct BlurLevel {
 }
 
 impl Targets {
+    fn size(&self) -> [f64; 2] {
+        let texture = &self.output.texture;
+        [f64::from(texture.width()), f64::from(texture.height())]
+    }
+
     fn new(gpu: &Gpu, width: u32, height: u32) -> Targets {
         let (width, height) = (width.max(1), height.max(1));
         let view = |w: u32, h: u32| {
@@ -518,6 +527,9 @@ impl Stage {
 /// A grid of points with per-vertex inputs, two triangles per cell.
 struct Grid {
     cells: (usize, usize),
+    /// The middle row of points, there twice when the row count is even: `ang` jumps
+    /// across it, so the cells above and below need their own value.
+    seam: Option<usize>,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
@@ -526,9 +538,11 @@ struct Grid {
 
 impl Grid {
     fn new(gpu: &Gpu, cols: usize, rows: usize) -> Grid {
+        let seam = rows.is_multiple_of(2).then_some(rows / 2);
         let at = |col: usize, row: usize| (row * (cols + 1) + col) as u32;
         let mut indices = Vec::with_capacity(cols * rows * 6);
         for row in 0..rows {
+            let row = row + usize::from(seam.is_some_and(|s| row >= s));
             for col in 0..cols {
                 let (a, b) = (at(col, row), at(col + 1, row));
                 let (c, d) = (at(col, row + 1), at(col + 1, row + 1));
@@ -544,9 +558,11 @@ impl Grid {
         });
         gpu.queue
             .write_buffer(&index_buffer, 0, bytemuck::cast_slice(&indices));
+        let point_rows = rows + 1 + usize::from(seam.is_some());
         Grid {
             cells: (cols, rows),
-            vertices: vertex_buffer(&gpu.device, ((cols + 1) * (rows + 1)) as u64 * GRID_STRIDE),
+            seam,
+            vertices: vertex_buffer(&gpu.device, ((cols + 1) * point_rows) as u64 * GRID_STRIDE),
             indices: index_buffer,
             index_count: indices.len() as u32,
             data: Vec::new(),
@@ -558,15 +574,20 @@ impl Grid {
         &mut self,
         queue: &wgpu::Queue,
         time: f64,
+        polar: Polar,
+        size: [f64; 2],
         point: impl Fn(usize, usize) -> ([f64; 2], [f64; 2]),
     ) {
         self.data.clear();
+        let corners = hue_corners(time);
         let (cols, rows) = self.cells;
-        for row in 0..=rows {
+        for point_row in 0..=rows + usize::from(self.seam.is_some()) {
+            let below = self.seam.is_some_and(|s| point_row > s);
+            let row = point_row - usize::from(below);
             for col in 0..=cols {
                 let (p, uv) = point(col, row);
-                let (rad, ang) = rad_ang(p);
-                let [r, g, b] = hue(p, time);
+                let (rad, ang) = rad_ang(polar, p, size, below);
+                let [r, g, b] = hue(p, &corners);
                 self.data.push([
                     p[0] as f32,
                     p[1] as f32,
@@ -621,20 +642,67 @@ fn grid_position(cells: (usize, usize), col: usize, row: usize) -> [f64; 2] {
     [col as f64 / cells.0 as f64, row as f64 / cells.1 as f64]
 }
 
-/// The radius and angle of a screen point, as the per-vertex equations see them.
-fn rad_ang(p: [f64; 2]) -> (f32, f32) {
-    let (du, dv) = (p[0] - 0.5, 0.5 - p[1]);
-    let rad = (du * du + dv * dv).sqrt() / std::f64::consts::FRAC_1_SQRT_2;
-    let ang = dv.atan2(du).rem_euclid(std::f64::consts::TAU);
+/// The shader a grid feeds: MilkDrop 2 measures `rad` and `ang` differently in each.
+#[derive(Debug, Clone, Copy)]
+enum Polar {
+    Warp,
+    Comp,
+}
+
+/// The `rad` and `ang` a shader sees at screen point `p` (y down) of a canvas of `size`
+/// pixels, as measured on MilkDrop 2. Both are round on any screen shape. The warp shader
+/// gets the per-vertex pair: `rad` is 1 at the middle of the two short edges and `ang`
+/// is in `[-pi, pi]`, counterclockwise. The comp shader gets a `rad` of 1 at the corners
+/// and a clockwise `ang` in `[0, 2 pi]`. `below` puts a point of the middle row under
+/// the jump of `ang`.
+fn rad_ang(polar: Polar, p: [f64; 2], size: [f64; 2], below: bool) -> (f32, f32) {
+    let across = (p[0] - 0.5) * size[0];
+    let up = (0.5 - p[1]) * size[1];
+    let up = if up == 0.0 && below { -0.0 } else { up };
+    let reach = 2.0 * across.hypot(up);
+    let (rad, ang) = match polar {
+        Polar::Warp => (reach / size[0].max(size[1]), up.atan2(across)),
+        Polar::Comp => {
+            let ang = (-up).atan2(across);
+            let turn = if ang.is_sign_negative() {
+                std::f64::consts::TAU
+            } else {
+                0.0
+            };
+            (reach / size[0].hypot(size[1]), ang + turn)
+        }
+    };
     (rad as f32, ang as f32)
 }
 
-/// MilkDrop 1's hue effect: a soft color that drifts across the screen and slowly over time.
-fn hue(p: [f64; 2], time: f64) -> [f32; 3] {
-    let phase = time * 0.02 + p[0] * 0.35 + p[1] * 0.2;
+/// The colors of MilkDrop 2's `hue_shader` at the top left, top right, bottom left and
+/// bottom right corner, measured on Milkwave: each channel is
+/// `1 + 0.2124 sin(speed t + phase)` divided by the largest channel.
+fn hue_corners(time: f64) -> [[f64; 3]; 4] {
+    const SPEED: [f64; 3] = [0.42911, 0.32112, 0.38692];
+    // Top left, top right, bottom left, bottom right.
+    const PHASE: [[f64; 3]; 4] = [
+        [-1.1371, 1.4252, 2.4361],
+        [2.9928, 1.0067, -0.2879],
+        [-3.1253, 2.3028, 1.6051],
+        [1.0010, 1.8571, -1.1128],
+    ];
+    PHASE.map(|phase| {
+        let raw: [f64; 3] =
+            std::array::from_fn(|k| 1.0 + 0.2124 * (SPEED[k] * time + phase[k]).sin());
+        let top = raw[0].max(raw[1]).max(raw[2]);
+        raw.map(|v| v / top)
+    })
+}
+
+/// `hue_shader` at screen point `p`: the corner colors blended bilinearly.
+fn hue(p: [f64; 2], corners: &[[f64; 3]; 4]) -> [f32; 3] {
+    let (x, y) = (p[0].clamp(0.0, 1.0), p[1].clamp(0.0, 1.0));
+    let [tl, tr, bl, br] = corners;
     std::array::from_fn(|k| {
-        let turn = std::f64::consts::TAU * (phase + k as f64 / 3.0);
-        (0.6 + 0.4 * turn.cos()) as f32
+        let upper = tl[k] + (tr[k] - tl[k]) * x;
+        let lower = bl[k] + (br[k] - bl[k]) * x;
+        (upper + (lower - upper) * y) as f32
     })
 }
 

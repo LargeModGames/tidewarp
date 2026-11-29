@@ -3,10 +3,11 @@
 use crate::canvas::Canvas;
 use crate::equations::{Motion, PresetCode, Shared};
 
-/// The zoom curve of `zoomexp` never raises `zoom` to a higher power than this.
-const MAX_ZOOM_CURVE: f64 = 8.0;
-/// `warp = 1` moves points by up to about this much per step, in screen units.
-const WARP_AMPLITUDE: f64 = 0.004;
+/// The smallest zoom factor: a point that samples from farther away than this is off screen.
+const MIN_ZOOM: f64 = 1e-9;
+/// Each wave of `warp = 1` moves points by up to this much per step, in units of the
+/// longer screen side.
+const WARP_AMPLITUDE: f64 = 0.0035;
 
 /// Timing and shape of the warp effect for one step.
 #[derive(Debug, Clone, Copy)]
@@ -76,15 +77,14 @@ impl Mesh {
         clock: WarpClock,
         aspect: [f64; 2],
     ) {
+        let waves = WarpWaves::new(clock);
         for row in 0..=self.rows {
             for col in 0..=self.cols {
                 let [x, y] = self.position(col, row);
-                let (du, dv) = (x - 0.5, 0.5 - y);
-                let rad = (du * du + dv * dv).sqrt() / std::f64::consts::FRAC_1_SQRT_2;
-                let ang = dv.atan2(du).rem_euclid(std::f64::consts::TAU);
-                let motion = code.vertex([x, y, rad, ang], shared);
+                let [px, py, rad, ang] = vertex_inputs([x, y], aspect);
+                let motion = code.vertex([px, py, rad, ang], shared);
                 self.source[row * (self.cols + 1) + col] =
-                    source_point([x, y], rad, motion, clock, aspect);
+                    source_point([x, y], rad, motion, &waves, aspect);
             }
         }
     }
@@ -129,22 +129,86 @@ impl Mesh {
     }
 }
 
-/// Where the point at `p` samples from in the previous frame, given the motion values.
-fn source_point(p: [f64; 2], rad: f64, m: Motion, clock: WarpClock, aspect: [f64; 2]) -> [f64; 2] {
-    // Work in square units around the motion center so that zoom and rotation stay round.
-    let mut u = (p[0] - m.cx) * aspect[0];
-    let mut v = (p[1] - m.cy) * aspect[1];
+/// The `x`, `y`, `rad` and `ang` the per-vertex code sees at screen point `p` (y down),
+/// as measured on MilkDrop 2: `x` and `y` are in units of the longer side around the
+/// center, so `rad` is 1 at the middle of the two short edges, and `ang` is in
+/// `(-pi, pi]`, counterclockwise.
+fn vertex_inputs(p: [f64; 2], aspect: [f64; 2]) -> [f64; 4] {
+    let long = aspect[0].max(aspect[1]);
+    let dx = (p[0] - 0.5) * aspect[0] / long;
+    let dy = (0.5 - p[1]) * aspect[1] / long;
+    [0.5 + dx, 0.5 - dy, 2.0 * dx.hypot(dy), dy.atan2(dx)]
+}
 
-    // The zoom grows with the radius when zoomexp > 1 and shrinks when it is < 1. The
-    // limits keep the curve from exploding at the center for small zoomexp.
-    let curve = rad
-        .max(0.05)
-        .powf((m.zoomexp - 1.0).clamp(-4.0, 4.0))
-        .min(MAX_ZOOM_CURVE);
+/// The warp effect of one step: two plane waves per axis whose wave vectors drift with
+/// time, as measured on MilkDrop 2.
+#[derive(Debug, Clone, Copy)]
+struct WarpWaves {
+    t: f64,
+    k: [f64; 4],
+}
+
+impl WarpWaves {
+    fn new(clock: WarpClock) -> WarpWaves {
+        let t = clock.time * clock.speed;
+        let f = 1.0 / clock.scale.abs().max(0.01);
+        let wave = |mean: f64, swing: f64, rate: f64, phase: f64| {
+            f * (mean + swing * (rate * t + phase).cos())
+        };
+        WarpWaves {
+            t,
+            k: [
+                wave(17.547, 6.004, 1.113, 0.701),
+                wave(21.077, 6.004, 1.233, 2.980),
+                wave(23.365, 8.012, 1.413, -2.589),
+                wave(22.978, 8.002, 0.933, -1.297),
+            ],
+        }
+    }
+
+    /// The offset at screen point `p` (y down) for `warp = 1`, in units of [`WARP_AMPLITUDE`].
+    fn offset(&self, p: [f64; 2]) -> [f64; 2] {
+        let (t, [k0, k1, k2, k3]) = (self.t, self.k);
+        let (x, y) = (p[0] - 0.5, p[1] - 0.5);
+        [
+            (k0 * x + k1 * y - 0.753 * t).cos() + (k2 * x + k3 * y + 0.3335 * t).sin(),
+            (k2 * x - k3 * y + 0.825 * t).sin() + (k1 * x - k0 * y - 0.375 * t).cos(),
+        ]
+    }
+}
+
+/// Where the point at `p` samples from in the previous frame, given the motion values.
+fn source_point(p: [f64; 2], rad: f64, m: Motion, waves: &WarpWaves, aspect: [f64; 2]) -> [f64; 2] {
+    // Square units around the screen center, so that zoom and rotation stay round. MilkDrop 2
+    // zooms about the screen center whatever `cx` and `cy` say.
+    let mut u = (p[0] - 0.5) * aspect[0];
+    let mut v = (p[1] - 0.5) * aspect[1];
+
+    // As measured on MilkDrop 2, the zoom is raised to zoomexp^(2 rad - 1): plain zoom at
+    // rad = 0.5, growing outward when zoomexp > 1. The power has no limit, so a zoomexp of
+    // 0 pulls a disc of rad 0.5 into the center point and leaves the rest alone. A negative
+    // zoomexp has no power: only a zoom of 1 survives it.
+    let curve = if m.zoomexp < 0.0 {
+        f64::NAN
+    } else {
+        m.zoomexp.powf(2.0 * rad - 1.0)
+    };
+    let factor = m.zoom.abs().max(1e-6).powf(curve);
+    if factor.is_nan() {
+        // MilkDrop 2 samples the corner of the frame for every such point.
+        return [0.0, 0.0];
+    }
     // A negative zoom mirrors the image through the center, so only the magnitude has a floor.
-    let zoom = m.zoom.signum() * m.zoom.abs().max(1e-6).powf(curve);
+    let zoom = m.zoom.signum() * factor.max(MIN_ZOOM);
     u /= zoom;
     v /= zoom;
+
+    // Stretch and rotation work about (cx, cy). MilkDrop 2 measures the offsets of cx, cy, dx
+    // and dy in units of the longer side.
+    let long = aspect[0].max(aspect[1]);
+    let (ox, oy) = ((m.cx - 0.5) * long, (m.cy - 0.5) * long);
+    u -= ox;
+    v -= oy;
     if m.sx.abs() > 1e-9 {
         u /= m.sx;
     }
@@ -156,21 +220,17 @@ fn source_point(p: [f64; 2], rad: f64, m: Motion, clock: WarpClock, aspect: [f64
     let angle = m.rot;
     let (sin, cos) = angle.sin_cos();
     // Sampling from a point turned the other way makes the image turn by `angle`.
-    (u, v) = (u * cos - v * sin, u * sin + v * cos);
+    (u, v) = (u * cos - v * sin + ox, u * sin + v * cos + oy);
 
     if m.warp != 0.0 {
-        let t = clock.time * clock.speed;
-        let f = 1.0 / clock.scale.abs().max(0.01);
-        let (x, y) = (p[0], p[1]);
-        let wu = (t * 1.13 + y * f * 4.1).sin() + (t * 0.73 - x * f * 3.7).cos();
-        let wv = (t * 0.97 + x * f * 4.3).cos() + (t * 1.29 + y * f * 3.3).sin();
-        u += m.warp * WARP_AMPLITUDE * 0.5 * wu * aspect[0];
-        v += m.warp * WARP_AMPLITUDE * 0.5 * wv * aspect[1];
+        let [wu, wv] = waves.offset(p);
+        // The offset is the same in pixels on both axes, sized by the longer side.
+        u += m.warp * WARP_AMPLITUDE * long * wu;
+        v += m.warp * WARP_AMPLITUDE * long * wv;
     }
 
-    let x = u / aspect[0] + m.cx - m.dx;
-    // MilkDrop 2 measures `dy` in widths, like `dx`.
-    let y = v / aspect[1] + m.cy - m.dy * aspect[0] / aspect[1];
+    let x = u / aspect[0] + 0.5 - m.dx * long / aspect[0];
+    let y = v / aspect[1] + 0.5 - m.dy * long / aspect[1];
     // A source point this far off screen is noise anyway; the limit keeps the f32
     // conversion finite and precise.
     if x.is_finite() && y.is_finite() {
@@ -214,7 +274,10 @@ mod tests {
     #[test]
     fn no_motion_samples_the_same_point() {
         let p = [0.3, 0.8];
-        assert!(close(source_point(p, 0.5, still(), CLOCK, [1.0, 1.0]), p));
+        assert!(close(
+            source_point(p, 0.5, still(), &WarpWaves::new(CLOCK), [1.0, 1.0]),
+            p
+        ));
     }
 
     #[test]
@@ -223,8 +286,77 @@ mod tests {
             zoom: 1.1,
             ..still()
         };
-        let s = source_point([0.9, 0.5], 0.5, m, CLOCK, [1.0, 1.0]);
+        let s = source_point([0.9, 0.5], 0.5, m, &WarpWaves::new(CLOCK), [1.0, 1.0]);
         assert!((s[0] - (0.5 + 0.4 / 1.1)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn zoom_exponent_edges_match_milkdrop_2_captures() {
+        // Source points read from MilkDrop 2 at 640x360 with zoom = 1.1 (0.9 where noted).
+        let aspect = [16.0 / 9.0, 1.0];
+        let at = |zoom: f64, zoomexp: f64, pixel: [f64; 2]| {
+            let p = [(pixel[0] + 0.5) / 640.0, (pixel[1] + 0.5) / 360.0];
+            let [.., rad, _] = vertex_inputs(p, aspect);
+            let m = Motion {
+                zoom,
+                zoomexp,
+                ..still()
+            };
+            (p, source_point(p, rad, m, &WarpWaves::new(CLOCK), aspect))
+        };
+        let near =
+            |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+        for (zoomexp, pixel, expected) in [
+            (0.0, [240.0, 180.0], [0.5, 0.5]),
+            (0.0, [320.0, 60.0], [0.5, 0.5]),
+            (0.01, [240.0, 180.0], [0.451, 0.502]),
+            (10.0, [40.0, 40.0], [0.3176, 0.3412]),
+            (10.0, [600.0, 180.0], [0.757, 0.502]),
+            (100.0, [600.0, 180.0], [0.522, 0.502]),
+            (100.0, [40.0, 40.0], [0.5, 0.5]),
+        ] {
+            let (_, s) = at(1.1, zoomexp, pixel);
+            assert!(near(s, expected), "zoomexp {zoomexp} at {pixel:?}: {s:?}");
+        }
+        // Outside the disc of zoomexp = 0 nothing moves.
+        let (p, s) = at(1.1, 0.0, [100.0, 180.0]);
+        assert!(close(s, p), "{s:?}");
+        // A zoom below 1 raised without limit samples from far off screen, on the same side.
+        let (_, s) = at(0.9, 100.0, [600.0, 300.0]);
+        assert!(s[0] > 2.0 && s[1] > 2.0, "{s:?}");
+        let (_, s) = at(0.9, 0.01, [330.0, 170.0]);
+        assert!(s[0] > 2.0 && s[1] < -1.0, "{s:?}");
+        // A negative zoomexp gives every point the frame corner, unless zoom is 1.
+        for zoomexp in [-0.5, -1.0, -2.0] {
+            assert_eq!(at(1.1, zoomexp, [300.0, 100.0]).1, [0.0, 0.0]);
+            let (p, s) = at(1.0, zoomexp, [300.0, 100.0]);
+            assert!(close(s, p), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn every_zoom_and_zoom_exponent_gives_a_finite_source_point() {
+        let values = [
+            -1e300, -2.0, -1.0, -1e-300, 0.0, 1e-300, 0.5, 1.0, 2.0, 1e300,
+        ];
+        for zoom in values {
+            for zoomexp in values {
+                for p in [[0.0, 0.0], [0.5, 0.5], [0.5, 0.2], [0.75, 0.5], [1.0, 1.0]] {
+                    let aspect = [16.0 / 9.0, 1.0];
+                    let [.., rad, _] = vertex_inputs(p, aspect);
+                    let m = Motion {
+                        zoom,
+                        zoomexp,
+                        ..still()
+                    };
+                    let s = source_point(p, rad, m, &WarpWaves::new(CLOCK), aspect);
+                    assert!(
+                        s[0].is_finite() && s[1].is_finite(),
+                        "{zoom} {zoomexp} {p:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -233,7 +365,13 @@ mod tests {
             zoom: -1.0,
             ..still()
         };
-        let s = source_point([0.9, 0.3], 0.5, m, CLOCK, [16.0 / 9.0, 1.0]);
+        let s = source_point(
+            [0.9, 0.3],
+            0.5,
+            m,
+            &WarpWaves::new(CLOCK),
+            [16.0 / 9.0, 1.0],
+        );
         assert!(close(s, [0.1, 0.7]), "{s:?}");
     }
 
@@ -252,14 +390,65 @@ mod tests {
             rot: 0.1,
             ..still()
         };
-        let s = source_point([0.1, 0.5], 0.4, turned, clock, aspect);
+        let s = source_point([0.1, 0.5], 0.4, turned, &WarpWaves::new(clock), aspect);
         assert!(near(s, [0.101, 0.431]), "{s:?}");
         let moved = Motion {
             dy: 0.02,
             ..still()
         };
-        let s = source_point([0.5, 0.5], 0.0, moved, clock, aspect);
+        let s = source_point([0.5, 0.5], 0.0, moved, &WarpWaves::new(clock), aspect);
         assert!(near(s, [0.5, 0.465]), "{s:?}");
+    }
+
+    #[test]
+    fn zoom_centers_on_the_screen_whatever_cx_and_cy_say() {
+        // Read from MilkDrop 2 at 640x360: zoom = 1.3 with cx = 0.1, cy = 0.2.
+        let m = Motion {
+            zoom: 1.3,
+            cx: 0.1,
+            cy: 0.2,
+            ..still()
+        };
+        let s = source_point(
+            [0.1, 0.2],
+            0.5,
+            m,
+            &WarpWaves::new(CLOCK),
+            [16.0 / 9.0, 1.0],
+        );
+        assert!(near_milkdrop(s, [0.192, 0.272]), "{s:?}");
+    }
+
+    #[test]
+    fn stretch_and_rotation_center_on_cx_cy_in_units_of_the_longer_side() {
+        // Read from MilkDrop 2 at 640x360 and 360x640 with every motion value set.
+        let m = Motion {
+            zoom: 1.3,
+            rot: 0.3,
+            dx: 0.05,
+            dy: 0.05,
+            sx: 0.8,
+            sy: 1.2,
+            cx: 0.1,
+            cy: 0.2,
+            ..still()
+        };
+        let wide = [16.0 / 9.0, 1.0];
+        let tall = [1.0, 16.0 / 9.0];
+        for (aspect, p, expected) in [
+            (wide, [0.1, 0.2], [0.120, 0.184]),
+            (wide, [0.5, 0.5], [0.455, 0.565]),
+            (tall, [0.1, 0.2], [0.153, 0.288]),
+            (tall, [0.5, 0.5], [0.421, 0.536]),
+        ] {
+            let s = source_point(p, 0.5, m, &WarpWaves::new(CLOCK), aspect);
+            assert!(near_milkdrop(s, expected), "{aspect:?} {p:?}: {s:?}");
+        }
+    }
+
+    /// Within the 2/255 step of the 8-bit colors the MilkDrop 2 readings came through.
+    fn near_milkdrop(a: [f64; 2], b: [f64; 2]) -> bool {
+        (a[0] - b[0]).abs() < 0.008 && (a[1] - b[1]).abs() < 0.008
     }
 
     #[test]
@@ -270,7 +459,7 @@ mod tests {
         };
         // The pixel at x samples from x - dx, so content moves right.
         assert!(close(
-            source_point([0.5, 0.5], 0.0, m, CLOCK, [1.0, 1.0]),
+            source_point([0.5, 0.5], 0.0, m, &WarpWaves::new(CLOCK), [1.0, 1.0]),
             [0.49, 0.5]
         ));
     }
@@ -282,7 +471,7 @@ mod tests {
             ..still()
         };
         let aspect = [16.0 / 9.0, 1.0];
-        let s = source_point([0.75, 0.5], 0.5, m, CLOCK, aspect);
+        let s = source_point([0.75, 0.5], 0.5, m, &WarpWaves::new(CLOCK), aspect);
         let before = (0.25 * aspect[0]).hypot(0.0);
         let after = ((s[0] - 0.5) * aspect[0]).hypot((s[1] - 0.5) * aspect[1]);
         assert!((before - after).abs() < 1e-9);
@@ -296,7 +485,7 @@ mod tests {
             ..still()
         };
         let p = [0.2, 0.2];
-        let s = source_point(p, 0.4, m, CLOCK, [1.0, 1.0]);
+        let s = source_point(p, 0.4, m, &WarpWaves::new(CLOCK), [1.0, 1.0]);
         assert!(s[0].is_finite() && s[1].is_finite());
     }
 
@@ -322,7 +511,7 @@ mod tests {
                 ..still()
             },
         ] {
-            let s = source_point([0.5, 0.501], 0.001, m, CLOCK, [1.0, 1.0]);
+            let s = source_point([0.5, 0.501], 0.001, m, &WarpWaves::new(CLOCK), [1.0, 1.0]);
             assert!(s.iter().all(|v| (-16.0..=17.0).contains(v)), "{s:?}");
         }
     }
@@ -370,10 +559,92 @@ mod tests {
         code.run_frame(&inputs, &mut shared);
         let mut mesh = Mesh::new(2, 2);
         mesh.compute(&mut code, &mut shared, CLOCK, [1.0, 1.0]);
-        // The top-middle point: rad 0.707 (the middle of an edge) and ang pi/2 (above the center).
+        // The top-middle point: rad 1 (the middle of an edge) and ang pi/2 (above the center).
         let top = mesh.source(1, 0);
-        let expected_rad = 0.5 / std::f64::consts::FRAC_1_SQRT_2;
-        assert!((0.5 - top[0] - expected_rad).abs() < 1e-9);
+        assert!((0.5 - top[0] - 1.0).abs() < 1e-9);
         assert!((0.0 - top[1] - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn vertex_inputs_measure_y_in_widths_on_a_wide_screen() {
+        // Read from MilkDrop 2 at 1280x720: rad 1 at the right edge, 0.5625 at the top and
+        // bottom, ang -pi/2 below the center, y 0.219 at the top.
+        let wide = [16.0 / 9.0, 1.0];
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let [_, _, rad, ang] = vertex_inputs([1.0, 0.5], wide);
+        assert!(near(rad, 1.0) && near(ang, 0.0));
+        let [x, y, rad, ang] = vertex_inputs([0.5, 0.0], wide);
+        assert!(near(x, 0.5) && near(y, 0.21875) && near(rad, 0.5625));
+        assert!(near(ang, std::f64::consts::FRAC_PI_2));
+        let [_, y, _, ang] = vertex_inputs([0.5, 1.0], wide);
+        assert!(near(y, 0.78125) && near(ang, -std::f64::consts::FRAC_PI_2));
+    }
+
+    #[test]
+    fn vertex_inputs_measure_x_in_heights_on_a_tall_screen() {
+        // Read from MilkDrop 2 at 360x640: rad 1 at the top and bottom edges, 0.5625 at the
+        // left and right, x 0.219 at the left, y 0 at the top.
+        let tall = [1.0, 16.0 / 9.0];
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let [x, y, rad, ang] = vertex_inputs([0.5, 0.0], tall);
+        assert!(near(x, 0.5) && near(y, 0.0) && near(rad, 1.0));
+        assert!(near(ang, std::f64::consts::FRAC_PI_2));
+        let [x, y, rad, ang] = vertex_inputs([0.0, 0.5], tall);
+        assert!(near(x, 0.21875) && near(y, 0.5) && near(rad, 0.5625));
+        assert!(near(ang, std::f64::consts::PI));
+    }
+
+    #[test]
+    fn zoomexp_raises_the_zoom_to_zoomexp_to_the_2_rad_minus_1() {
+        // MilkDrop 2 at zoom 1.05, zoomexp 3 zooms by 1.05^2.843 at rad 0.975 and by
+        // 1.05 at rad 0.5.
+        let m = Motion {
+            zoom: 1.05,
+            zoomexp: 3.0,
+            ..still()
+        };
+        let zoom_at = |rad: f64| {
+            let s = source_point([0.9, 0.5], rad, m, &WarpWaves::new(CLOCK), [1.0, 1.0]);
+            0.4 / (s[0] - 0.5)
+        };
+        assert!((zoom_at(0.975).ln() / 1.05f64.ln() - 2.843).abs() < 0.01);
+        assert!((zoom_at(0.5) - 1.05).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_warp_effect_matches_milkdrop_2() {
+        // Offsets read from MilkDrop 2 at 1280x720 with warp = 1: a still field at scale 1,
+        // and a moving one at scale 2.853, 4.675 s in.
+        let wide = [16.0 / 9.0, 1.0];
+        let warp = Motion {
+            warp: 1.0,
+            ..still()
+        };
+        let still_clock = WarpClock {
+            time: 0.0,
+            speed: 0.0,
+            scale: 1.0,
+        };
+        let moving = WarpClock {
+            time: 4.675,
+            speed: 1.0,
+            scale: 2.853,
+        };
+        let cases = [
+            (still_clock, [0.2504, 0.2507], [-0.00045, 0.00417]),
+            (still_clock, [0.5004, 0.5007], [0.00345, 0.00618]),
+            (still_clock, [0.7816, 0.6951], [-0.00387, 0.00473]),
+            (still_clock, [0.1566, 0.8340], [-0.00136, 0.00002]),
+            (moving, [0.2504, 0.2507], [-0.00071, -0.00008]),
+            (moving, [0.7816, 0.6951], [0.00023, -0.00699]),
+        ];
+        for (clock, p, offset) in cases {
+            let s = source_point(p, 0.5, warp, &WarpWaves::new(clock), wide);
+            let got = [s[0] - p[0], s[1] - p[1]];
+            assert!(
+                (got[0] - offset[0]).abs() < 4e-4 && (got[1] - offset[1]).abs() < 4e-4,
+                "{p:?}: {got:?} vs {offset:?}"
+            );
+        }
     }
 }

@@ -9,6 +9,8 @@ use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex};
 pub(crate) const WINDOW: usize = 1024;
 /// Number of spectrum bins handed to custom waves.
 pub(crate) const SPECTRUM_BINS: usize = WINDOW / 2;
+/// Newest samples the levels are taken from: one frame at 60 fps and 44.1 kHz.
+const BAND_WINDOW: usize = 735;
 
 const DEFAULT_RATE: u32 = 44_100;
 /// Upper edge of the bass, mid and treble bands, in Hz.
@@ -17,13 +19,12 @@ const BAND_EDGES: [f64; 3] = [250.0, 4_000.0, 16_000.0];
 const BASS_FLOOR: f64 = 20.0;
 /// Time constant of the long-term average that "normal" loudness is measured against.
 const LONG_SECONDS: f64 = 4.0;
-/// Time constant that smooths the instant level a little.
-const SHORT_SECONDS: f64 = 0.03;
-/// Time constant of the damped `_att` values.
-const ATT_SECONDS: f64 = 0.5;
-/// Band ratios are clamped to this, so a hit after silence stays usable.
-const MAX_RATIO: f64 = 5.0;
-/// Below this long-term energy the input counts as silence.
+/// Share of its distance to the level that an `_att` value keeps over 1/30 s, rising and falling, as MilkDrop's do.
+const ATT_RISE_KEEP: f64 = 0.2;
+const ATT_FALL_KEEP: f64 = 0.5;
+/// Band ratios are clamped to this, so a hit after silence stays usable. MilkDrop's treble passes 20 on hi-hats.
+const MAX_RATIO: f64 = 32.0;
+/// Below this long-term band magnitude the input counts as silence.
 const SILENCE: f64 = 1e-9;
 
 /// Log-spaced bins of the shader spectrum that `get_fft` samples.
@@ -124,8 +125,11 @@ pub(crate) struct Audio {
     input: Vec<f32>,
     output: Vec<Complex<f32>>,
     window: Vec<f32>,
+    band_fft: Arc<dyn RealToComplex<f32>>,
+    band_input: Vec<f32>,
+    band_output: Vec<Complex<f32>>,
+    band_window: Vec<f32>,
     spectrum: Vec<f32>,
-    short: [f64; 3],
     long: [f64; 3],
     att: [f64; 3],
     started: bool,
@@ -151,15 +155,13 @@ impl std::fmt::Debug for Audio {
 
 impl Default for Audio {
     fn default() -> Audio {
-        let fft = RealFftPlanner::<f32>::new().plan_fft_forward(WINDOW);
+        let mut planner = RealFftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(WINDOW);
         let input = fft.make_input_vec();
         let output = fft.make_output_vec();
-        let window = (0..WINDOW)
-            .map(|i| {
-                let phase = 2.0 * std::f32::consts::PI * i as f32 / (WINDOW - 1) as f32;
-                0.5 - 0.5 * phase.cos()
-            })
-            .collect();
+        let band_fft = planner.plan_fft_forward(BAND_WINDOW);
+        let band_input = band_fft.make_input_vec();
+        let band_output = band_fft.make_output_vec();
         Audio {
             left: VecDeque::from(vec![0.0; WINDOW]),
             right: VecDeque::from(vec![0.0; WINDOW]),
@@ -167,9 +169,12 @@ impl Default for Audio {
             fft,
             input,
             output,
-            window,
+            window: hann(WINDOW),
+            band_fft,
+            band_input,
+            band_output,
+            band_window: hann(BAND_WINDOW),
             spectrum: vec![0.0; SPECTRUM_BINS],
-            short: [0.0; 3],
             long: [0.0; 3],
             att: [1.0; 3],
             started: false,
@@ -182,6 +187,16 @@ impl Default for Audio {
             pending_channels: 0,
         }
     }
+}
+
+/// A Hann window of `len` samples.
+fn hann(len: usize) -> Vec<f32> {
+    (0..len)
+        .map(|i| {
+            let phase = 2.0 * std::f32::consts::PI * i as f32 / (len - 1) as f32;
+            0.5 - 0.5 * phase.cos()
+        })
+        .collect()
 }
 
 impl Audio {
@@ -251,9 +266,21 @@ impl Audio {
             *bin = value.norm() * scale;
         }
 
-        let hz_per_bin = f64::from(self.rate) / WINDOW as f64;
-        let mut energy = [0.0f64; 3];
-        for (k, value) in self.output.iter().enumerate().skip(1) {
+        let start = WINDOW - BAND_WINDOW;
+        for (i, slot) in self.band_input.iter_mut().enumerate() {
+            let mono = 0.5 * (self.left[start + i] + self.right[start + i]);
+            *slot = mono * self.band_window[i];
+        }
+        if self
+            .band_fft
+            .process(&mut self.band_input, &mut self.band_output)
+            .is_err()
+        {
+            return;
+        }
+        let hz_per_bin = f64::from(self.rate) / BAND_WINDOW as f64;
+        let mut magnitude = [0.0f64; 3];
+        for (k, value) in self.band_output.iter().enumerate().skip(1) {
             let hz = k as f64 * hz_per_bin;
             if hz < BASS_FLOOR {
                 continue;
@@ -261,14 +288,14 @@ impl Audio {
             let Some(band) = BAND_EDGES.iter().position(|edge| hz < *edge) else {
                 break;
             };
-            energy[band] += f64::from(value.norm_sqr());
+            // MilkDrop weighs each bin by its frequency, so hi-hats reach the mid band.
+            magnitude[band] += f64::from(value.norm()) * hz;
         }
 
         let dt = dt.max(0.0);
         // The averages start at the first frame with sound, so a silent start does not count.
-        if !self.started && energy.iter().any(|e| *e >= SILENCE) {
-            self.short = energy;
-            self.long = energy;
+        if !self.started && magnitude.iter().any(|e| *e >= SILENCE) {
+            self.long = magnitude;
             self.started = true;
         }
         if self.started {
@@ -282,19 +309,24 @@ impl Audio {
         } else {
             0.0
         };
-        let (short, long, att) = (
-            blend(SHORT_SECONDS),
+        let follow = |keep: f64| 1.0 - keep.powf(30.0 * dt);
+        let (long, rise, fall) = (
             blend(LONG_SECONDS).max(mean),
-            blend(ATT_SECONDS),
+            follow(ATT_RISE_KEEP),
+            follow(ATT_FALL_KEEP),
         );
         let mut ratio = [0.0; 3];
         for band in 0..3 {
-            self.short[band] += (energy[band] - self.short[band]) * short;
-            self.long[band] += (energy[band] - self.long[band]) * long;
+            self.long[band] += (magnitude[band] - self.long[band]) * long;
             ratio[band] = if self.long[band] < SILENCE {
                 0.0
             } else {
-                (self.short[band] / self.long[band]).min(MAX_RATIO)
+                (magnitude[band] / self.long[band]).min(MAX_RATIO)
+            };
+            let att = if ratio[band] > self.att[band] {
+                rise
+            } else {
+                fall
             };
             self.att[band] += (ratio[band] - self.att[band]) * att;
         }
@@ -434,10 +466,146 @@ mod tests {
         let mut audio = Audio::default();
         let mut clock = 0;
         feed(&mut audio, 100.0, 0.2, 300, &mut clock);
-        feed(&mut audio, 100.0, 0.6, 3, &mut clock);
+        feed(&mut audio, 100.0, 0.6, 1, &mut clock);
         let levels = audio.levels();
         assert!(levels.bass > 1.3, "bass = {}", levels.bass);
         assert!(levels.bass_att < levels.bass, "att should lag behind");
+    }
+
+    #[test]
+    fn a_tone_four_times_louder_reads_about_four_times_normal() {
+        let mut audio = Audio::default();
+        let mut clock = 0;
+        feed(&mut audio, 1_000.0, 0.1, 300, &mut clock);
+        feed(&mut audio, 1_000.0, 0.4, 3, &mut clock);
+        let mid = audio.levels().mid;
+        assert!((3.0..4.5).contains(&mid), "mid = {mid}");
+    }
+
+    #[test]
+    fn a_one_step_hit_does_not_linger_into_the_next_step() {
+        let mut audio = Audio::default();
+        let mut clock = 0;
+        feed(&mut audio, 1_000.0, 0.1, 300, &mut clock);
+        feed(&mut audio, 1_000.0, 0.4, 1, &mut clock);
+        let hit = audio.levels().mid;
+        feed(&mut audio, 1_000.0, 0.1, 1, &mut clock);
+        let after = audio.levels().mid;
+        assert!(hit > 3.0 && after < 1.3, "hit {hit} after {after}");
+    }
+
+    #[test]
+    fn att_catches_up_with_a_step_within_a_tenth_of_a_second() {
+        let mut audio = Audio::default();
+        let mut clock = 0;
+        feed(&mut audio, 1_000.0, 0.1, 300, &mut clock);
+        feed(&mut audio, 1_000.0, 0.4, 3, &mut clock);
+        let levels = audio.levels();
+        assert!(
+            levels.mid_att > 0.9 * levels.mid,
+            "mid {} mid_att {}",
+            levels.mid,
+            levels.mid_att
+        );
+    }
+
+    /// The share of the way `mid_att` moves to a louder step and back, with `dt` seconds per step.
+    fn att_moves(dt: f64) -> (f64, f64) {
+        let frames = (f64::from(RATE) * dt) as usize;
+        let mut audio = Audio::default();
+        let mut clock = 0;
+        let mut step = |audio: &mut Audio, amplitude: f64| {
+            audio.push(&tone(1_000.0, amplitude, frames, clock), 2, RATE);
+            clock += frames;
+            audio.analyze(dt);
+            audio.levels()
+        };
+        let mut before = Levels::default();
+        for _ in 0..600 {
+            before = step(&mut audio, 0.1);
+        }
+        let hit = step(&mut audio, 0.4);
+        // The hit has left the analysis window after a few steps at any of the rates.
+        let mut high = hit;
+        for _ in 0..4 {
+            high = step(&mut audio, 0.1);
+        }
+        let after = step(&mut audio, 0.1);
+        (
+            (hit.mid_att - before.mid_att) / (hit.mid - before.mid_att),
+            (high.mid_att - after.mid_att) / (high.mid_att - after.mid),
+        )
+    }
+
+    #[test]
+    fn att_moves_as_far_per_frame_as_milkdrop_at_three_frame_rates() {
+        // Frame time, then the rise and the fall measured on Milkwave capped at 30, 60 and 120 fps.
+        for (dt, rise, fall) in [
+            (0.03261, 0.792, 0.490),
+            (0.01599, 0.537, 0.281),
+            (0.00749, 0.303, 0.143),
+        ] {
+            let (rose, fell) = att_moves(dt);
+            assert!((rose - rise).abs() < 0.004, "dt {dt}: rise {rose}");
+            assert!((fell - fall).abs() < 0.004, "dt {dt}: fall {fell}");
+        }
+    }
+
+    #[test]
+    fn a_hit_after_near_silence_reads_far_above_five() {
+        let mut audio = Audio::default();
+        let mut clock = 0;
+        feed(&mut audio, 1_000.0, 0.01, 300, &mut clock);
+        feed(&mut audio, 1_000.0, 0.3, 1, &mut clock);
+        let mid = audio.levels().mid;
+        assert!((15.0..=MAX_RATIO).contains(&mid), "mid = {mid}");
+    }
+
+    /// Feeds a steady 400 Hz and 3 kHz pair for 10 s, then one step with `loud_hz` three times louder.
+    fn mid_after_one_louder_tone(loud_hz: f64) -> f64 {
+        let mut audio = Audio::default();
+        let frames = RATE as usize / 30;
+        for step in 0..301 {
+            let clock = step * frames;
+            let mut mix = vec![0.0f32; frames * 2];
+            for hz in [400.0, 3_000.0] {
+                let amplitude = if step == 300 && hz == loud_hz {
+                    0.3
+                } else {
+                    0.1
+                };
+                for (m, t) in mix.iter_mut().zip(tone(hz, amplitude, frames, clock)) {
+                    *m += t;
+                }
+            }
+            audio.push(&mix, 2, RATE);
+            audio.analyze(STEP);
+        }
+        audio.levels().mid
+    }
+
+    #[test]
+    fn a_mid_tone_counts_by_its_frequency() {
+        let (low, high) = (
+            mid_after_one_louder_tone(400.0),
+            mid_after_one_louder_tone(3_000.0),
+        );
+        assert!(
+            high > 2.0 && low < 1.5,
+            "400 Hz hit {low}, 3 kHz hit {high}"
+        );
+    }
+
+    #[test]
+    fn a_burst_older_than_one_frame_no_longer_counts() {
+        let mut audio = Audio::default();
+        let mut clock = 0;
+        feed(&mut audio, 1_000.0, 0.1, 300, &mut clock);
+        audio.push(&tone(1_000.0, 0.4, 600, clock), 2, RATE);
+        audio.push(&tone(1_000.0, 0.1, BAND_WINDOW, clock + 600), 2, RATE);
+        audio.analyze(STEP);
+        let mid = audio.levels().mid;
+        assert!(mid < 1.2, "mid = {mid}");
     }
 
     /// Feeds `count` beats, one every half second (3 loud steps, then 12 at half the

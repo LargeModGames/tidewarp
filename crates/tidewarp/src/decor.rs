@@ -33,27 +33,35 @@ pub(crate) fn borders(list: &mut DrawList, params: &FrameParams) {
     });
 }
 
-/// Draws a grid of short lines that show where the image is moving.
+/// Draws a grid of short lines that show where the image is moving. As on MilkDrop 2, the
+/// grid starts at `(i + 0.25) / (n - 0.75)` and the field is drawn mirrored top to bottom.
 pub(crate) fn motion_vectors(list: &mut DrawList, params: &FrameParams, mesh: &Mesh) {
     let mut paint = paint(params, [V::mv_r, V::mv_g, V::mv_b, V::mv_a]);
     paint.alpha *= list.line_weight();
-    let cols = params.get(V::mv_x).clamp(0.0, 64.0).floor() as usize;
-    let rows = params.get(V::mv_y).clamp(0.0, 48.0).floor() as usize;
-    if paint.alpha <= 0.0 || cols == 0 || rows == 0 {
+    let nx = params.get(V::mv_x).clamp(0.0, 64.0);
+    let ny = params.get(V::mv_y).clamp(0.0, 48.0);
+    if paint.alpha <= 0.0 || nx < 1.0 || ny < 1.0 {
         return;
     }
     // A trail length of 1 reaches exactly where the point was one frame ago.
     let length = params.get(V::mv_l).clamp(0.0, 5.0);
     let (w, h) = (list.width() as f64, list.height() as f64);
-    for row in 0..rows {
-        for col in 0..cols {
-            let x = (col as f64 + 0.5 + params.get(V::mv_dx)) / cols as f64;
-            let y = (row as f64 + 0.5 + params.get(V::mv_dy)) / rows as f64;
-            if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+    let start = |i: usize, n: f64| (i as f64 + 0.25) / (n - 0.75);
+    for row in 0..ny.floor() as usize {
+        let y = start(row, ny) - params.get(V::mv_dy);
+        if !(0.0..1.0).contains(&y) {
+            continue;
+        }
+        for col in 0..nx.floor() as usize {
+            let x = start(col, nx) + params.get(V::mv_dx);
+            if !(0.0..1.0).contains(&x) {
                 continue;
             }
-            let source = mesh.source_at(x, y);
-            let end = [x + (source[0] - x) * length, y + (source[1] - y) * length];
+            let source = mesh.source_at(x, 1.0 - y);
+            let end = [
+                x + (source[0] - x) * length,
+                y - (source[1] - (1.0 - y)) * length,
+            ];
             let a = [(x * w) as f32, (y * h) as f32];
             let b = [(end[0] * w) as f32, (end[1] * h) as f32];
             list.line(a, b, paint, paint, false);
@@ -106,37 +114,78 @@ mod tests {
         assert!(canvas.pixels().iter().all(|p| *p == [0.0; 3]));
     }
 
-    #[test]
-    fn motion_vectors_point_toward_the_source() {
-        let p = params("mv_a=1\nnMotionVectorsX=1\nnMotionVectorsY=1\nmv_l=1\n");
+    /// The motion vector lines in pixels, for a mesh whose sources are moved by `shift`.
+    fn vector_ends(text: &str, shift: [f64; 2]) -> Vec<[[f32; 2]; 2]> {
         let mut mesh = Mesh::new(4, 4);
         mesh.reset();
-        // Shift every source point 0.05 to the left: the vector must reach left of the center.
         for row in 0..=4 {
             for col in 0..=4 {
                 let [x, y] = mesh.position(col, row);
-                mesh.set_source(col, row, [x - 0.05, y]);
+                mesh.set_source(col, row, [x + shift[0], y + shift[1]]);
             }
         }
-        let canvas = drawn(100, 100, |list| motion_vectors(list, &p, &mesh));
-        assert!(canvas.get(47, 50)[0] > 0.0);
-        assert_eq!(canvas.get(60, 50), [0.0; 3]);
+        let mut list = DrawList::new(100, 100);
+        motion_vectors(&mut list, &params(text), &mesh);
+        list.prims()
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Line { ends, .. } => Some(*ends),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn near(a: [f32; 2], b: [f32; 2]) -> bool {
+        (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01
     }
 
     #[test]
-    fn a_trail_length_of_one_spans_one_frame_of_motion() {
-        let p = params("mv_a=1\nnMotionVectorsX=1\nnMotionVectorsY=1\nmv_l=1\n");
-        let mut mesh = Mesh::new(4, 4);
-        mesh.reset();
-        for row in 0..=4 {
-            for col in 0..=4 {
-                let [x, y] = mesh.position(col, row);
-                mesh.set_source(col, row, [x - 0.05, y]);
-            }
+    fn motion_vectors_point_toward_the_source() {
+        let lines = vector_ends(
+            "mv_a=1\nnMotionVectorsX=1.5\nnMotionVectorsY=1.5\nmv_l=1\n",
+            [-0.05, 0.0],
+        );
+        assert_eq!(lines.len(), 1);
+        let third = 100.0 / 3.0;
+        assert!(near(lines[0][0], [third, third]), "{lines:?}");
+        assert!(near(lines[0][1], [third - 5.0, third]), "{lines:?}");
+    }
+
+    #[test]
+    fn motion_vectors_sit_on_milkdrops_grid() {
+        let lines = vector_ends(
+            "mv_a=1\nnMotionVectorsX=4\nnMotionVectorsY=3\nmv_l=1\n",
+            [0.0; 2],
+        );
+        let starts: Vec<[f32; 2]> = lines.iter().map(|l| l[0]).collect();
+        // Columns at (i + 0.25) / 3.25 and rows at (i + 0.25) / 2.25; the one at 1.0 is left out.
+        assert_eq!(starts.len(), 6, "{starts:?}");
+        for (x, y) in [(0.25 / 3.25, 0.25 / 2.25), (2.25 / 3.25, 1.25 / 2.25)] {
+            let p = [(x * 100.0) as f32, (y * 100.0) as f32];
+            assert!(starts.iter().any(|s| near(*s, p)), "{p:?} in {starts:?}");
         }
-        let canvas = drawn(100, 100, |list| motion_vectors(list, &p, &mesh));
-        assert!(canvas.get(46, 50)[0] > 0.0);
-        assert_eq!(canvas.get(42, 50), [0.0; 3]);
+        let shifted = vector_ends(
+            "mv_a=1\nnMotionVectorsX=4\nnMotionVectorsY=3\nmv_l=1\nmv_dx=0.3\nmv_dy=0.1\n",
+            [0.0; 2],
+        );
+        assert_eq!(shifted.len(), 9, "{shifted:?}");
+        let corner = [
+            ((0.25 / 3.25 + 0.3) * 100.0) as f32,
+            ((1.0 - 0.1) * 100.0) as f32,
+        ];
+        assert!(shifted.iter().any(|l| near(l[0], corner)), "{shifted:?}");
+        assert!(vector_ends("mv_a=1\nnMotionVectorsX=1\nnMotionVectorsY=1\n", [0.0; 2]).is_empty());
+    }
+
+    #[test]
+    fn motion_vectors_are_mirrored_top_to_bottom() {
+        // The image moves down: MilkDrop draws the vectors pointing down too.
+        let lines = vector_ends(
+            "mv_a=1\nnMotionVectorsX=1.5\nnMotionVectorsY=1.5\nmv_l=1\n",
+            [0.0, -0.05],
+        );
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0][1][1] > lines[0][0][1] + 4.9, "{lines:?}");
     }
 
     #[test]
