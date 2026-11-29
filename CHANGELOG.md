@@ -6,6 +6,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
 ### Added
 
 - `contact_sheet <folder> - --cells DIR` writes only the cell images and no grid, so a
@@ -273,7 +275,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - Presets with pixel shaders. They fail to load with `Error::NeedsShaders` unless
   `Config::allow_shader_presets` is set.
 
-[Unreleased]: https://github.com/LargeModGames/tidewarp/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/LargeModGames/tidewarp/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/LargeModGames/tidewarp/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/LargeModGames/tidewarp/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/LargeModGames/tidewarp/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/LargeModGames/tidewarp/compare/v0.2.0...v0.2.1

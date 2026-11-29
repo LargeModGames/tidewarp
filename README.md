@@ -68,7 +68,7 @@ feature, `Engine::with_gpu` renders them with [wgpu](https://wgpu.rs) and reads 
 image back into your buffer:
 
 ```toml
-tidewarp = { version = "0.3", features = ["gpu"] }
+tidewarp = { version = "0.4", features = ["gpu"] }
 ```
 
 ```rust
@@ -118,7 +118,7 @@ engine.switch_to(id, Transition::Blend(3.0))?;
 feature:
 
 ```toml
-tidewarp = { version = "0.3", features = ["gpu", "textures"] }
+tidewarp = { version = "0.4", features = ["gpu", "textures"] }
 ```
 
 With your own decoder, pass RGBA8 pixels to `TextureImage::new`. Images larger than
@@ -193,7 +193,7 @@ reference, so they can look different from MilkDrop 3.
 graphics protocol or Sixel, fast enough for 60 frames per second:
 
 ```toml
-tidewarp-term = "0.3"
+tidewarp-term = "0.4"
 ```
 
 ## What works
