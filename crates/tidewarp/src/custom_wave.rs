@@ -201,6 +201,7 @@ impl WaveRuntime {
                 alpha: a.clamp(0.0, 1.0) as f32 * weight,
                 additive: s.additive,
             };
+            let (x, y) = square_units(x, y, list.width(), list.height());
             points.push((list.to_pixels(x, y), paint));
         }
 
@@ -255,6 +256,17 @@ impl WaveRuntime {
                 .collect(),
         );
         (v1, v2)
+    }
+}
+
+/// Stretches the shorter axis away from the centre by `long / short`, so that one unit
+/// spans as many pixels on both axes and a circle of radius 0.3 is round, as in MilkDrop.
+fn square_units(x: f64, y: f64, width: usize, height: usize) -> (f64, f64) {
+    let (w, h) = (width.max(1) as f64, height.max(1) as f64);
+    if w >= h {
+        (x, 0.5 + (y - 0.5) * w / h)
+    } else {
+        (0.5 + (x - 0.5) * h / w, y)
     }
 }
 
@@ -397,6 +409,60 @@ mod tests {
             // t1 resets to its init value each frame, so the wave stays at x = 0.85.
             assert!(canvas.get(85, 50)[0] > 0.0);
         }
+    }
+
+    fn lit_box(canvas: &Canvas) -> [usize; 4] {
+        let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+        for y in 0..canvas.height() {
+            for x in 0..canvas.width() {
+                if canvas.get(x, y)[0] > 0.0 {
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                }
+            }
+        }
+        [x0, y0, x1, y1]
+    }
+
+    fn draw_sized(body: &str, width: usize, height: usize) -> Canvas {
+        let mut wave = wave(body);
+        let (samples, spectrum) = data();
+        let data = WaveData {
+            left: &samples,
+            right: &samples,
+            spectrum: &spectrum,
+        };
+        let mut canvas = Canvas::new(width, height);
+        let mut shared = Shared::new(1);
+        draw_on(
+            &mut wave,
+            &mut canvas,
+            &inputs(),
+            &[0.0; Q_COUNT],
+            &data,
+            &mut shared,
+        );
+        canvas
+    }
+
+    #[test]
+    fn the_shorter_axis_is_stretched_by_the_aspect_ratio() {
+        // Milkwave at 960x400 draws y = 0.4 on row 296; a tall canvas swaps the axes.
+        let wide = draw_sized("wave_0_per_point1=x = 0.2 + 0.6*sample; y = 0.4;\n", 96, 40);
+        assert_eq!(lit_box(&wide), [19, 29, 76, 29]);
+        let tall = draw_sized("wave_0_per_point1=x = 0.6; y = 0.2 + 0.6*sample;\n", 40, 96);
+        assert_eq!(lit_box(&tall), [29, 19, 29, 76]);
+    }
+
+    #[test]
+    fn a_circle_is_round_on_a_wide_canvas() {
+        let canvas = draw_sized(
+            "wave_0_per_point1=x = 0.5 + 0.2*cos(sample*6.2832); y = 0.5 + 0.2*sin(sample*6.2832);\n",
+            160,
+            90,
+        );
+        let [x0, y0, x1, y1] = lit_box(&canvas);
+        let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+        assert!(w.abs_diff(h) <= 1 && w.abs_diff(64) <= 1, "{w}x{h}");
     }
 
     #[test]
