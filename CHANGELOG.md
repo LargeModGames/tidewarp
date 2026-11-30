@@ -6,6 +6,18 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+### Fixed
+
+- Custom waves are aspect-corrected as in MilkDrop: the offset from the center along
+  the shorter side is stretched by long/short, so a circle of radius 0.3 is round and a
+  line at y = 0.25 on a 16:9 canvas sits near the bottom edge.
+- One-pixel lines and dots (waves, shape borders, motion vectors) keep full brightness
+  on small canvases, as in MilkDrop. Before, they were dimmed below a shorter side of
+  360 px, down to a quarter.
+- The long-term audio average counts a silent start and keeps falling through silence,
+  as in MilkDrop, so music after a silent start or a pause reads loud for some seconds
+  instead of flat at once.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added
