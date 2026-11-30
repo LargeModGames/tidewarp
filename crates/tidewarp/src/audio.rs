@@ -19,6 +19,8 @@ const BAND_EDGES: [f64; 3] = [250.0, 4_000.0, 16_000.0];
 const BASS_FLOOR: f64 = 20.0;
 /// Time constant of the long-term average that "normal" loudness is measured against.
 const LONG_SECONDS: f64 = 4.0;
+/// The long average is a plain mean of all frames over this first stretch of the analysis.
+const START_SECONDS: f64 = 0.5;
 /// Share of its distance to the level that an `_att` value keeps over 1/30 s, rising and falling, as MilkDrop's do.
 const ATT_RISE_KEEP: f64 = 0.2;
 const ATT_FALL_KEEP: f64 = 0.5;
@@ -132,7 +134,6 @@ pub(crate) struct Audio {
     spectrum: Vec<f32>,
     long: [f64; 3],
     att: [f64; 3],
-    started: bool,
     /// Seconds analyzed since the first analysis.
     elapsed: f64,
     levels: Levels,
@@ -177,7 +178,6 @@ impl Default for Audio {
             spectrum: vec![0.0; SPECTRUM_BINS],
             long: [0.0; 3],
             att: [1.0; 3],
-            started: false,
             elapsed: 0.0,
             levels: Levels::default(),
             fft_db: vec![f64::NEG_INFINITY; FFT_BINS],
@@ -293,28 +293,18 @@ impl Audio {
         }
 
         let dt = dt.max(0.0);
-        // The averages start at the first frame with sound, so a silent start does not count.
-        if !self.started && magnitude.iter().any(|e| *e >= SILENCE) {
-            self.long = magnitude;
-            self.started = true;
-        }
-        if self.started {
-            self.elapsed += dt;
-        }
+        self.elapsed += dt;
         let blend = |seconds: f64| 1.0 - (-dt / seconds).exp();
-        // Until it has LONG_SECONDS of history, the long average is the mean of all frames so
-        // far, so a loud first frame does not hold the levels down for seconds.
-        let mean = if self.elapsed > 0.0 {
+        // As on MilkDrop, the long average is the mean of all frames for the first
+        // START_SECONDS, silent ones too, and then keeps falling through silence, so music
+        // after a silent start or a long pause reads loud for seconds.
+        let long = if self.elapsed > 0.0 && self.elapsed <= START_SECONDS {
             dt / self.elapsed
         } else {
-            0.0
+            blend(LONG_SECONDS)
         };
         let follow = |keep: f64| 1.0 - keep.powf(30.0 * dt);
-        let (long, rise, fall) = (
-            blend(LONG_SECONDS).max(mean),
-            follow(ATT_RISE_KEEP),
-            follow(ATT_FALL_KEEP),
-        );
+        let (rise, fall) = (follow(ATT_RISE_KEEP), follow(ATT_FALL_KEEP));
         let mut ratio = [0.0; 3];
         for band in 0..3 {
             self.long[band] += (magnitude[band] - self.long[band]) * long;
@@ -636,18 +626,31 @@ mod tests {
     }
 
     #[test]
-    fn music_after_two_seconds_of_silence_averages_near_one() {
+    fn a_tone_after_a_silent_start_reads_loud_for_seconds_as_on_milkdrop() {
+        // Milkwave, 2 s of silence and then a steady tone: 4.4, 1.6 and 1.1 after 1, 4 and 10 s.
         let mut audio = Audio::default();
         let mut clock = 0;
         feed(&mut audio, 100.0, 0.0, 60, &mut clock);
-        let levels = beats(&mut audio, 6, &mut clock);
-        assert!(
-            levels
-                .iter()
-                .all(|l| l.bass.is_finite() && l.bass_att.is_finite())
-        );
-        let mean = mean_bass(&levels[30..]);
-        assert!((mean - 1.0).abs() < 0.15, "mean bass = {mean}");
+        let mut after = |steps| {
+            feed(&mut audio, 100.0, 0.3, steps, &mut clock);
+            audio.levels().bass
+        };
+        let (one, four, ten) = (after(30), after(90), after(180));
+        assert!((3.5..5.0).contains(&one), "after 1 s: {one}");
+        assert!((1.45..1.75).contains(&four), "after 4 s: {four}");
+        assert!((1.05..1.15).contains(&ten), "after 10 s: {ten}");
+    }
+
+    #[test]
+    fn a_pause_of_three_seconds_doubles_the_next_level_as_on_milkdrop() {
+        // Milkwave reads 2.0 when a steady tone comes back after 3 s of silence.
+        let mut audio = Audio::default();
+        let mut clock = 0;
+        feed(&mut audio, 100.0, 0.3, 600, &mut clock);
+        feed(&mut audio, 100.0, 0.0, 90, &mut clock);
+        feed(&mut audio, 100.0, 0.3, 3, &mut clock);
+        let bass = audio.levels().bass;
+        assert!((1.8..2.3).contains(&bass), "bass = {bass}");
     }
 
     #[test]
