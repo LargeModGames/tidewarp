@@ -4,11 +4,6 @@
 use crate::canvas::Canvas;
 use crate::raster::{self, Paint};
 
-/// Lines and dots are full strength on a canvas whose shorter side has this many pixels.
-const REFERENCE_SIDE: f32 = 360.0;
-/// Lines never get weaker than this, however small the canvas.
-const MIN_LINE_WEIGHT: f32 = 0.25;
-
 /// One drawing operation, in pixel coordinates with y down.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Prim {
@@ -83,10 +78,9 @@ impl DrawList {
         self.prims.push(prim);
     }
 
-    /// Alpha factor for one-pixel lines and dots. On a small canvas a one-pixel line
-    /// covers a larger part of the image, so it is drawn weaker to add about the same light.
+    /// Alpha factor for one-pixel lines and dots: full strength at every size, as on MilkDrop.
     pub(crate) fn line_weight(&self) -> f32 {
-        (self.width.min(self.height) as f32 / REFERENCE_SIDE).clamp(MIN_LINE_WEIGHT, 1.0)
+        1.0
     }
 
     /// Converts screen coordinates (`[0, 1]`, y up) to pixel coordinates (y down).
@@ -229,10 +223,11 @@ mod tests {
     }
 
     #[test]
-    fn lines_are_weaker_on_small_canvases() {
-        assert_eq!(DrawList::new(1920, 1080).line_weight(), 1.0);
-        assert_eq!(DrawList::new(320, 180).line_weight(), 0.5);
-        assert_eq!(DrawList::new(80, 48).line_weight(), MIN_LINE_WEIGHT);
+    fn lines_are_full_strength_on_small_canvases() {
+        // Milkwave draws a one-pixel wave at 229 to 250 of 255 on a 360x200 window.
+        for (w, h) in [(1920, 1080), (360, 200), (80, 48)] {
+            assert_eq!(DrawList::new(w, h).line_weight(), 1.0);
+        }
     }
 
     #[test]

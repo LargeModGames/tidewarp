@@ -173,7 +173,6 @@ impl WaveRuntime {
         write_slots(&mut self.point_pool, &self.point_q, &frame_q);
         write_slots(&mut self.point_pool, &self.point_t, &frame_t);
 
-        let weight = list.line_weight();
         let mut points = Vec::with_capacity(count);
         for i in 0..count {
             let sample = i as f64 / (count - 1) as f64;
@@ -198,7 +197,7 @@ impl WaveRuntime {
             let [x, y, _, _, _, r, g, b, a] = read_slots(&self.point_pool, &self.point_vars);
             let paint = Paint {
                 color: [r, g, b].map(|c| c.clamp(0.0, 1.0) as f32),
-                alpha: a.clamp(0.0, 1.0) as f32 * weight,
+                alpha: a.clamp(0.0, 1.0) as f32,
                 additive: s.additive,
             };
             let (x, y) = square_units(x, y, list.width(), list.height());
@@ -451,6 +450,12 @@ mod tests {
         assert_eq!(lit_box(&wide), [19, 29, 76, 29]);
         let tall = draw_sized("wave_0_per_point1=x = 0.6; y = 0.2 + 0.6*sample;\n", 40, 96);
         assert_eq!(lit_box(&tall), [29, 19, 29, 76]);
+    }
+
+    #[test]
+    fn a_wave_is_full_strength_on_a_small_canvas() {
+        let canvas = draw_sized("wave_0_per_point1=x = sample; y = 0.5;\n", 80, 48);
+        assert_eq!(canvas.get(40, 24), [1.0; 3]);
     }
 
     #[test]
