@@ -2,7 +2,8 @@
 //!
 //! A frame with no more distinct colors than registers gets those colors exactly. Any
 //! other frame gets a palette that k-means refines from frame to frame, so still areas
-//! keep their colors, and each pixel gets the register nearest to it.
+//! keep their colors, and an ordered dither between the two registers nearest to each
+//! pixel, so smooth gradients do not break into bands.
 
 use std::io::Write;
 
@@ -24,6 +25,27 @@ const PERCENT: [u8; 256] = {
     while i < 256 {
         table[i] = ((i * 100 + 127) / 255) as u8;
         i += 1;
+    }
+    table
+};
+
+/// The 8x8 Bayer matrix, 0 to 63.
+const BAYER: [[u8; 8]; 8] = {
+    let mut table = [[0u8; 8]; 8];
+    let mut y = 0;
+    while y < 8 {
+        let mut x = 0;
+        while x < 8 {
+            let v = x ^ y;
+            table[y][x] = (((v & 1) << 5)
+                | ((y & 1) << 4)
+                | ((v & 2) << 2)
+                | ((y & 2) << 1)
+                | ((v & 4) >> 1)
+                | ((y & 4) >> 2)) as u8;
+            x += 1;
+        }
+        y += 1;
     }
     table
 };
@@ -89,7 +111,7 @@ impl Encoder {
         let colors = (colors as usize).clamp(2, COLORS);
         if !self.exact(rgba, count, colors) {
             self.quantize(rgba, count, colors);
-            self.map(rgba, count);
+            self.map(rgba, count, width);
         }
         let _ = write!(out, "\x1bPq\"{scale};1;{};{rows}", width * scale);
         for (i, [r, g, b]) in self.palette.iter().enumerate() {
@@ -285,18 +307,29 @@ impl Encoder {
         }
     }
 
-    /// Sets each pixel's register: the nearer of the two registers nearest to its bin.
-    fn map(&mut self, rgba: &[u8], count: usize) {
+    /// Sets each pixel's register by an ordered dither between the two registers nearest
+    /// to its bin: the second one where the 8x8 Bayer threshold is below the pixel's
+    /// position on the line between them.
+    fn map(&mut self, rgba: &[u8], count: usize, width: usize) {
         let points = shown_centers(&self.centers);
         for (i, p) in rgba.as_chunks::<4>().0[..count].iter().enumerate() {
             let pair = self.nearest[bin(p)];
-            let (a, b) = (usize::from((pair >> 8) as u8), usize::from(pair as u8));
+            let (mut a, mut b) = (usize::from((pair >> 8) as u8), usize::from(pair as u8));
             let f = [p[0], p[1], p[2]].map(f32::from);
-            let index = if distance(points[b], f) < distance(points[a], f) {
-                b
-            } else {
-                a
-            };
+            if distance(points[b], f) < distance(points[a], f) {
+                (a, b) = (b, a);
+            }
+            let (pa, pb) = (points[a], points[b]);
+            let ab = [0, 1, 2].map(|k| pb[k] - pa[k]);
+            let length = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+            let mut index = a;
+            if length > 0.0 {
+                let along = (0..3).map(|k| (f[k] - pa[k]) * ab[k]).sum::<f32>() / length;
+                let threshold = (f32::from(BAYER[i / width % 8][i % width % 8]) + 0.5) / 64.0;
+                if along > threshold {
+                    index = b;
+                }
+            }
             self.indices[i] = self.owner[index];
         }
     }
@@ -706,7 +739,33 @@ mod tests {
     }
 
     #[test]
-    fn an_unchanged_frame_keeps_its_palette() {
+    fn a_gradient_decodes_close_to_its_source_in_8x8_blocks() {
+        // With 64 registers the gradient needs dither: the 8x8 blocks of the decoded image
+        // average close to the source. The corners lie outside every pair of registers.
+        let (width, height) = (128, 48);
+        let rgba = gradient(width as u32, height as u32);
+        let mut out = Vec::new();
+        Encoder::default().encode(&rgba, (width as u32, height as u32), 1, 64, &mut out);
+        let decoded = decode(&String::from_utf8(out).unwrap(), width, height);
+        let mut errors = Vec::new();
+        for (bx, by) in (0..width / 8).flat_map(|x| (0..height / 8).map(move |y| (x, y))) {
+            for k in 0..3 {
+                let (mut source, mut shown) = (0f32, 0f32);
+                for (x, y) in (0..8).flat_map(|x| (0..8).map(move |y| (x, y))) {
+                    let at = (by * 8 + y) * width + bx * 8 + x;
+                    source += f32::from(rgba[at * 4 + k]);
+                    shown += f32::from(decoded[at][k]);
+                }
+                errors.push((source - shown).abs() / 64.0);
+            }
+        }
+        let mean = errors.iter().sum::<f32>() / errors.len() as f32;
+        let most = errors.iter().copied().fold(0.0, f32::max);
+        assert!(mean < 2.0 && most < 12.0, "mean {mean}, most {most}");
+    }
+
+    #[test]
+    fn an_unchanged_frame_keeps_its_palette_and_dither() {
         let rgba = gradient(64, 48);
         let mut encoder = Encoder::default();
         let frames: Vec<Vec<u8>> = (0..12)
@@ -717,5 +776,16 @@ mod tests {
             })
             .collect();
         assert_eq!(frames[10], frames[11]);
+    }
+
+    #[test]
+    fn the_dither_is_the_same_for_the_same_frame() {
+        let rgba = gradient(64, 48);
+        let encode = || {
+            let mut out = Vec::new();
+            Encoder::default().encode(&rgba, (64, 48), 1, 16, &mut out);
+            out
+        };
+        assert_eq!(encode(), encode());
     }
 }
