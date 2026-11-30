@@ -6,6 +6,24 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-11-30
+
+### Added
+
+- tidewarp-term: `kitty::FileFrames` sends Kitty frames as temporary files (`t=t`) in
+  `/dev/shm`, or the system temp folder, that the terminal reads and deletes, so the
+  pixels do not pass through the terminal stream. `FileFrames::query` asks if the
+  terminal can read them; over ssh it cannot, and `kitty::encode` stays the way.
+  Files that the terminal did not read are removed when the sender drops, and files
+  older than 10 seconds from a killed run when the next sender starts.
+
+### Changed
+
+- tidewarp-term: `fit` gives Kitty a budget of 400,000 pixels (`KITTY_MAX_PIXELS`).
+  Sixel keeps 100,000 (`MAX_PIXELS`). Kitty scales the image smoothly in full color, so
+  a large window shows the extra detail: a 1140x1005 pixel area renders at 570x495
+  instead of 285x251.
+
 ## [0.4.1] - 2026-11-30
 
 ### Fixed
@@ -299,7 +317,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - Presets with pixel shaders. They fail to load with `Error::NeedsShaders` unless
   `Config::allow_shader_presets` is set.
 
-[Unreleased]: https://github.com/LargeModGames/tidewarp/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/LargeModGames/tidewarp/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/LargeModGames/tidewarp/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/LargeModGames/tidewarp/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/LargeModGames/tidewarp/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/LargeModGames/tidewarp/compare/v0.3.0...v0.3.1

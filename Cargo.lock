@@ -961,7 +961,7 @@ dependencies = [
 
 [[package]]
 name = "tidewarp"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "bytemuck",
  "image",
@@ -974,7 +974,7 @@ dependencies = [
 
 [[package]]
 name = "tidewarp-term"
-version = "0.4.1"
+version = "0.4.2"
 
 [[package]]
 name = "tokio"
