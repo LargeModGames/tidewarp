@@ -17,6 +17,16 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - The long-term audio average counts a silent start and keeps falling through silence,
   as in MilkDrop, so music after a silent start or a pause reads loud for some seconds
   instead of flat at once.
+- tidewarp-term: the Sixel encoder gives a frame with no more distinct colors than
+  registers those colors exactly. A 125-color test pattern now decodes with no pixel
+  off by more than 1; before, 7% of the pixels were off, by up to 157.
+- tidewarp-term: the Sixel palette starts from the last frame's palette (k-means over a
+  6-bit histogram), and registers that round to the same color are merged. On 9
+  presets, the pixels that flicker in still areas fell from 8.9% to 6.1%.
+- tidewarp-term: an ordered dither between the two registers nearest to each pixel
+  keeps smooth gradients free of contour bands. Frames are 6% smaller on average.
+  Encoding takes 3.3 ms instead of 2.3 ms at 400x228, and an `Encoder` holds about
+  9 MB.
 
 ## [0.4.0] - 2026-11-29
 

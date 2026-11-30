@@ -6,8 +6,11 @@ frame source. No dependencies.
 
 - **Kitty:** RGB frames, base64 in chunks, scaled by the terminal to a cell area. Each
   frame replaces the one before under the same image id.
-- **Sixel:** a palette of up to 256 colors made from each frame by median cut, so dark
-  frames keep their dark shades without dithering. Each Sixel pixel is drawn `scale`
+- **Sixel:** a palette of up to 256 colors for each frame. A frame with that few colors
+  gets them exactly. Other frames get a palette that k-means refines from the last
+  frame, so still areas keep their colors, and an ordered dither between the two
+  nearest registers, so gradients do not band. Keep one `Encoder` for one stream of
+  frames. Each Sixel pixel is drawn `scale`
   terminal pixels tall through the pixel aspect ratio, so the terminal decodes one row
   per image row. A maximized Windows Terminal runs at approximately 55 frames per second.
 - **`fit`:** the render size for a cell area within a pixel budget.
