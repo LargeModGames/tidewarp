@@ -42,17 +42,26 @@ pub struct Size {
     pub scale: u32,
 }
 
-/// The most pixels [`fit`] asks to render. More costs render time and terminal bandwidth
-/// for a picture that the eye does not see as sharper.
+/// The most pixels [`fit`] asks to render for Sixel. More costs encode time and terminal
+/// bandwidth for a picture that whole-pixel enlargement and 256 colors do not make sharper.
 pub const MAX_PIXELS: u32 = 100_000;
 
+/// The most pixels [`fit`] asks to render for Kitty. The terminal scales the image
+/// smoothly in full color, so a large window shows the extra detail.
+pub const KITTY_MAX_PIXELS: u32 = 400_000;
+
 /// The render size for an area of `cols` by `rows` cells of `cell` pixels (width, height):
-/// the area at the smallest whole `scale` that stays within [`MAX_PIXELS`].
+/// the area at the smallest whole `scale` that stays within [`MAX_PIXELS`], or
+/// [`KITTY_MAX_PIXELS`] for Kitty.
 pub fn fit(protocol: Protocol, (cols, rows): (u16, u16), cell: (u32, u32)) -> Size {
     let width = u32::from(cols.max(1)) * cell.0.max(1);
     let height = u32::from(rows.max(1)) * cell.1.max(1);
+    let budget = match protocol {
+        Protocol::Kitty => KITTY_MAX_PIXELS,
+        Protocol::Sixel => MAX_PIXELS,
+    };
     let scale = (1..)
-        .find(|s| (width / s) * (height / s) <= MAX_PIXELS)
+        .find(|s| (width / s) * (height / s) <= budget)
         .unwrap_or(1);
     let mut height = (height / scale).max(1);
     if protocol == Protocol::Sixel && height >= 6 {
@@ -75,6 +84,18 @@ mod tests {
         assert_eq!(size.scale, 3);
         assert_eq!((size.width, size.height), (400, 228));
         assert!(size.width * size.height <= MAX_PIXELS);
+    }
+
+    #[test]
+    fn kitty_gets_a_larger_budget_than_sixel() {
+        // A 1140x1005 pixel area: Sixel needs scale 4, Kitty scale 2.
+        let (sixel, kitty) = (
+            fit(Protocol::Sixel, (114, 45), (10, 22)),
+            fit(Protocol::Kitty, (114, 45), (10, 22)),
+        );
+        assert_eq!((sixel.scale, kitty.scale), (4, 2));
+        assert_eq!((kitty.width, kitty.height), (570, 495));
+        assert!(kitty.width * kitty.height <= KITTY_MAX_PIXELS);
     }
 
     #[test]
