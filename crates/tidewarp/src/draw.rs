@@ -78,11 +78,6 @@ impl DrawList {
         self.prims.push(prim);
     }
 
-    /// Alpha factor for one-pixel lines and dots: full strength at every size, as on MilkDrop.
-    pub(crate) fn line_weight(&self) -> f32 {
-        1.0
-    }
-
     /// Converts screen coordinates (`[0, 1]`, y up) to pixel coordinates (y down).
     pub(crate) fn to_pixels(&self, x: f64, y: f64) -> [f32; 2] {
         [
@@ -220,14 +215,6 @@ mod tests {
         );
         assert_eq!(pixels, 100);
         assert!(list.prims().is_empty());
-    }
-
-    #[test]
-    fn lines_are_full_strength_on_small_canvases() {
-        // Milkwave draws a one-pixel wave at 229 to 250 of 255 on a 360x200 window.
-        for (w, h) in [(1920, 1080), (360, 200), (80, 48)] {
-            assert_eq!(DrawList::new(w, h).line_weight(), 1.0);
-        }
     }
 
     #[test]

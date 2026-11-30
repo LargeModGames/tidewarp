@@ -176,12 +176,11 @@ fn draw_shape(list: &mut DrawList, v: &[f64; 22], pixels: &mut u64) {
     let additive = get(S::Additive) != 0.0;
     let center_paint = paint(v, [S::R, S::G, S::B, S::A], additive);
     let rim_paint = paint(v, [S::R2, S::G2, S::B2, S::A2], additive);
-    let mut border_paint = paint(
+    let border_paint = paint(
         v,
         [S::BorderR, S::BorderG, S::BorderB, S::BorderA],
         additive,
     );
-    border_paint.alpha *= list.line_weight();
     let (width, height) = (list.width() as f32, list.height() as f32);
     let center = list.to_pixels(get(S::X), get(S::Y));
     // `rad = 1` reaches half of the shorter side, as in MilkDrop.

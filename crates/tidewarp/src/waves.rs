@@ -203,8 +203,7 @@ pub(crate) fn draw_builtin(
     settings: &Settings,
     input: &WaveInput<'_>,
 ) {
-    let mut paint = wave_paint(params, settings, input.levels);
-    paint.alpha *= list.line_weight();
+    let paint = wave_paint(params, settings, input.levels);
     if paint.alpha <= 0.0 {
         return;
     }

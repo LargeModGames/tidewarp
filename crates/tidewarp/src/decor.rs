@@ -36,8 +36,7 @@ pub(crate) fn borders(list: &mut DrawList, params: &FrameParams) {
 /// Draws a grid of short lines that show where the image is moving. As on MilkDrop 2, the
 /// grid starts at `(i + 0.25) / (n - 0.75)` and the field is drawn mirrored top to bottom.
 pub(crate) fn motion_vectors(list: &mut DrawList, params: &FrameParams, mesh: &Mesh) {
-    let mut paint = paint(params, [V::mv_r, V::mv_g, V::mv_b, V::mv_a]);
-    paint.alpha *= list.line_weight();
+    let paint = paint(params, [V::mv_r, V::mv_g, V::mv_b, V::mv_a]);
     let nx = params.get(V::mv_x).clamp(0.0, 64.0);
     let ny = params.get(V::mv_y).clamp(0.0, 48.0);
     if paint.alpha <= 0.0 || nx < 1.0 || ny < 1.0 {
