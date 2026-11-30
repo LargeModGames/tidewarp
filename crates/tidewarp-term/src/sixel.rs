@@ -1,11 +1,21 @@
-//! Images as Sixel graphics, with a palette of up to 256 colors made from each frame by
-//! median cut, so that a dark frame gets its dark shades and a colorful frame its colors.
-//! A frame with no more distinct colors than registers gets those colors exactly.
+//! Images as Sixel graphics, with a palette of up to 256 colors made for each frame.
+//!
+//! A frame with no more distinct colors than registers gets those colors exactly. Any
+//! other frame gets a palette that k-means refines from frame to frame, so still areas
+//! keep their colors, and each pixel gets the register nearest to it.
 
 use std::io::Write;
 
 /// Sixel terminals have 256 color registers.
 const COLORS: usize = 256;
+/// The histogram, and the cache of the two registers nearest to each bin, have
+/// 2^(3 * BITS) bins.
+const BITS: u32 = 6;
+/// The k-means steps for a frame: from the last frame's centers, or from a median cut.
+const STEPS: usize = 2;
+const FIRST_STEPS: usize = 3;
+/// How many neighbors of each center the search from a known pair looks at.
+const NEIGHBORS: usize = 8;
 
 /// The value 0-100 a Sixel color register stores for each 0-255 channel value.
 const PERCENT: [u8; 256] = {
@@ -18,14 +28,13 @@ const PERCENT: [u8; 256] = {
     table
 };
 
-/// Reuses its buffers from frame to frame.
+/// Reuses its buffers from frame to frame, and keeps the k-means centers so that the next
+/// frame's palette starts from them.
 #[derive(Debug, Default)]
 pub struct Encoder {
-    /// Each pixel's color as 0xRRGGBB, with its position in the image.
-    pixels: Vec<(u32, u32)>,
-    /// Each image pixel's palette index.
+    /// Each image pixel's register.
     indices: Vec<u8>,
-    /// For each color, the sixel bits of each column in the current band.
+    /// For each register, the sixel bits of each column in the current band.
     bits: Vec<u8>,
     /// The registers of this frame, as 0-100 percent.
     palette: Vec<[u8; 3]>,
@@ -33,16 +42,27 @@ pub struct Encoder {
     keys: Vec<u32>,
     /// The register of each `keys` slot.
     slots: Vec<u8>,
+    /// Pixel count and channel sums of each histogram bin.
+    bins: Vec<[u64; 4]>,
+    /// The non-empty bins.
+    samples: Vec<Sample>,
+    /// The k-means centers.
+    centers: Vec<[f32; 3]>,
+    /// The register of each center.
+    owner: Vec<u8>,
+    /// The two centers nearest to each bin, as stamp << 16 | first << 8 | second. A pair
+    /// from this frame or the last one is where the next search starts.
+    nearest: Vec<u32>,
+    /// The frame count that marks the pairs in `nearest`.
+    stamp: u16,
 }
 
-/// Pixels `start..end` of the sorted list, with their widest channel.
+/// The mean color of a histogram bin, with its pixel count.
 #[derive(Debug, Clone, Copy)]
-struct ColorBox {
-    start: usize,
-    end: usize,
-    /// The bit shift of the widest channel in 0xRRGGBB.
-    shift: u32,
-    range: u32,
+struct Sample {
+    color: [f32; 3],
+    weight: f32,
+    bin: u32,
 }
 
 impl Encoder {
@@ -52,7 +72,8 @@ impl Encoder {
     ///
     /// Each Sixel pixel is `scale` terminal pixels tall through the pixel aspect ratio, so
     /// the terminal decodes one row per image row. The palette has at most `colors`
-    /// entries, the registers the terminal has.
+    /// entries, the registers the terminal has. The palette starts from the last frame's,
+    /// so keep one encoder for one stream of frames.
     pub fn encode(
         &mut self,
         rgba: &[u8],
@@ -64,13 +85,11 @@ impl Encoder {
         let (width, height) = (width as usize, height as usize);
         let scale = scale.max(1) as usize;
         let rows = if height >= 6 { height / 6 * 6 } else { height };
-        let (count, colors) = (width * rows, (colors as usize).clamp(2, COLORS));
+        let count = width * rows;
+        let colors = (colors as usize).clamp(2, COLORS);
         if !self.exact(rgba, count, colors) {
-            let palette = self.quantize(rgba, count, colors);
-            self.palette = palette
-                .iter()
-                .map(|c| c.map(|v| PERCENT[usize::from(v)]))
-                .collect();
+            self.quantize(rgba, count, colors);
+            self.map(rgba, count);
         }
         let _ = write!(out, "\x1bPq\"{scale};1;{};{rows}", width * scale);
         for (i, [r, g, b]) in self.palette.iter().enumerate() {
@@ -149,81 +168,359 @@ impl Encoder {
             }
             self.indices[i] = last.1;
         }
+        self.centers.clear();
         true
     }
 
-    /// Splits the first `count` pixels into at most `colors` boxes, each time the box with
-    /// the widest range times pixel count at the median of that channel. Fills `indices`
-    /// and returns the average color of each box.
-    fn quantize(&mut self, rgba: &[u8], count: usize, colors: usize) -> Vec<[u8; 3]> {
-        self.pixels.clear();
-        self.pixels.extend(
-            rgba.as_chunks::<4>()
-                .0
-                .iter()
-                .take(count)
-                .enumerate()
-                .map(|(i, p)| {
-                    let color = u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]);
-                    (color, i as u32)
-                }),
-        );
-        let count = self.pixels.len();
-        let mut boxes = vec![measure(&self.pixels, 0, count)];
-        while boxes.len() < colors {
-            let Some(at) = (0..boxes.len())
-                .filter(|&i| boxes[i].range > 0)
-                .max_by_key(|&i| {
-                    u64::from(boxes[i].range) * (boxes[i].end - boxes[i].start) as u64
-                })
-            else {
-                break;
-            };
-            let ColorBox {
-                start, end, shift, ..
-            } = boxes[at];
-            let mid = start + (end - start) / 2;
-            self.pixels[start..end]
-                .select_nth_unstable_by_key(mid - start, |&(color, _)| (color >> shift) & 255);
-            boxes[at] = measure(&self.pixels, start, mid);
-            boxes.push(measure(&self.pixels, mid, end));
+    /// Makes the palette of at most `colors` registers for the first `count` pixels and
+    /// finds the two registers nearest to each histogram bin. The k-means steps start from
+    /// the last frame's centers, or from a median cut when there are none.
+    fn quantize(&mut self, rgba: &[u8], count: usize, colors: usize) {
+        self.bins.resize(1 << (3 * BITS), [0; 4]);
+        self.nearest.resize(1 << (3 * BITS), 0);
+        self.samples.clear();
+        for p in &rgba.as_chunks::<4>().0[..count] {
+            let bin = bin(p);
+            let entry = &mut self.bins[bin];
+            if entry[0] == 0 {
+                self.samples.push(Sample {
+                    color: [0.0; 3],
+                    weight: 0.0,
+                    bin: bin as u32,
+                });
+            }
+            entry[0] += 1;
+            for k in 0..3 {
+                entry[k + 1] += u64::from(p[k]);
+            }
         }
-        self.indices.resize(count, 0);
-        boxes
-            .iter()
-            .enumerate()
-            .map(|(i, b)| {
-                let mut sum = [0u64; 3];
-                for &(color, at) in &self.pixels[b.start..b.end] {
-                    self.indices[at as usize] = i as u8;
-                    for (k, s) in sum.iter_mut().enumerate() {
-                        *s += u64::from((color >> (16 - 8 * k)) & 255);
-                    }
+        for sample in &mut self.samples {
+            let [n, r, g, b] = std::mem::take(&mut self.bins[sample.bin as usize]);
+            sample.weight = n as f32;
+            sample.color = [r, g, b].map(|s| s as f32 / n as f32);
+        }
+        self.stamp = self.stamp.wrapping_add(1);
+        let steps = if self.centers.is_empty() || self.centers.len() > colors {
+            self.stamp = self.stamp.wrapping_add(2);
+            self.centers = median_cut(&mut self.samples, colors);
+            FIRST_STEPS
+        } else {
+            STEPS
+        };
+        for _ in 0..steps {
+            self.refine(colors, true);
+        }
+        self.refine(colors, false);
+    }
+
+    /// Makes the palette from the centers and finds the two registers nearest to each
+    /// sample. With `step`, then moves each center to the mean of the samples nearest to
+    /// it. Centers that share a register or get no samples, and the centers missing up to
+    /// `colors`, move to the samples with the largest weighted error.
+    fn refine(&mut self, colors: usize, step: bool) {
+        self.palette.clear();
+        self.owner.clear();
+        let mut own = vec![false; self.centers.len()];
+        for (i, center) in self.centers.iter().enumerate() {
+            let color = center.map(percent);
+            let register = match self.palette.iter().position(|p| *p == color) {
+                Some(r) => r,
+                None => {
+                    own[i] = true;
+                    self.palette.push(color);
+                    self.palette.len() - 1
                 }
-                let n = (b.end - b.start).max(1) as u64;
-                sum.map(|s| ((s + n / 2) / n) as u8)
-            })
-            .collect()
+            };
+            self.owner.push(register as u8);
+        }
+        let points = shown_centers(&self.centers);
+        let ids: Vec<usize> = (0..points.len()).filter(|&i| own[i]).collect();
+        let search = Search::new(&points, &ids);
+        let close = neighbors(&points, &ids);
+        let mut sums = vec![[0f64; 4]; points.len()];
+        let mut errors: Vec<(f32, u32)> = Vec::with_capacity(self.samples.len());
+        for (i, s) in self.samples.iter().enumerate() {
+            let hint = self.nearest[s.bin as usize];
+            let pair = (usize::from((hint >> 8) as u8), usize::from(hint as u8));
+            let fresh = self.stamp.wrapping_sub((hint >> 16) as u16) <= 1;
+            let (a, b, d) =
+                if fresh && own.get(pair.0) == Some(&true) && own.get(pair.1) == Some(&true) {
+                    local(&points, &close, pair, s.color)
+                } else {
+                    search.nearest2(s.color)
+                };
+            self.nearest[s.bin as usize] = u32::from(self.stamp) << 16 | (a as u32) << 8 | b as u32;
+            if step {
+                let sum = &mut sums[a];
+                for k in 0..3 {
+                    sum[k] += f64::from(s.color[k] * s.weight);
+                }
+                sum[3] += f64::from(s.weight);
+                errors.push((d * s.weight, i as u32));
+            }
+        }
+        if !step {
+            return;
+        }
+        let mut free = Vec::new();
+        for (i, (center, sum)) in self.centers.iter_mut().zip(&sums).enumerate() {
+            if sum[3] > 0.0 {
+                *center = [0, 1, 2].map(|k| (sum[k] / sum[3]) as f32);
+            } else {
+                free.push(i);
+            }
+        }
+        free.extend(self.centers.len()..colors.min(self.samples.len()));
+        let n = free.len().min(errors.len());
+        if n < errors.len() {
+            errors.select_nth_unstable_by(n, |a, b| b.0.total_cmp(&a.0));
+        }
+        for (&slot, &(_, at)) in free.iter().zip(&errors[..n]) {
+            let color = self.samples[at as usize].color;
+            if slot < self.centers.len() {
+                self.centers[slot] = color;
+            } else {
+                self.centers.push(color);
+            }
+        }
+    }
+
+    /// Sets each pixel's register: the nearer of the two registers nearest to its bin.
+    fn map(&mut self, rgba: &[u8], count: usize) {
+        let points = shown_centers(&self.centers);
+        for (i, p) in rgba.as_chunks::<4>().0[..count].iter().enumerate() {
+            let pair = self.nearest[bin(p)];
+            let (a, b) = (usize::from((pair >> 8) as u8), usize::from(pair as u8));
+            let f = [p[0], p[1], p[2]].map(f32::from);
+            let index = if distance(points[b], f) < distance(points[a], f) {
+                b
+            } else {
+                a
+            };
+            self.indices[i] = self.owner[index];
+        }
     }
 }
 
-fn measure(pixels: &[(u32, u32)], start: usize, end: usize) -> ColorBox {
-    let (mut low, mut high) = ([255u32; 3], [0u32; 3]);
-    for &(color, _) in &pixels[start..end] {
-        for k in 0..3 {
-            let value = (color >> (16 - 8 * k)) & 255;
-            low[k] = low[k].min(value);
-            high[k] = high[k].max(value);
+fn bin(p: &[u8; 4]) -> usize {
+    let shift = 8 - BITS;
+    (usize::from(p[0] >> shift) << (2 * BITS))
+        | (usize::from(p[1] >> shift) << BITS)
+        | usize::from(p[2] >> shift)
+}
+
+/// The color each center's register shows, on the 0-255 scale.
+fn shown_centers(centers: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    centers
+        .iter()
+        .map(|c| c.map(|v| shown(percent(v))))
+        .collect()
+}
+
+/// The nearest [`NEIGHBORS`] of each of the points `ids` among them.
+fn neighbors(points: &[[f32; 3]], ids: &[usize]) -> Vec<[u8; NEIGHBORS]> {
+    let mut close = vec![[0u8; NEIGHBORS]; points.len()];
+    for &i in ids {
+        let mut best = [(f32::MAX, i as u8); NEIGHBORS];
+        for &j in ids {
+            let d = distance(points[i], points[j]);
+            if j != i && d < best[NEIGHBORS - 1].0 {
+                let mut at = NEIGHBORS - 1;
+                while at > 0 && best[at - 1].0 > d {
+                    best[at] = best[at - 1];
+                    at -= 1;
+                }
+                best[at] = (d, j as u8);
+            }
+        }
+        close[i] = best.map(|(_, j)| j);
+    }
+    close
+}
+
+/// The nearest two points to `q` near a pair that was nearest before: the pair and their
+/// neighbors, and then the neighbors of each new nearest, until the nearest stays. Returns
+/// them with the squared distance to the nearest.
+fn local(
+    points: &[[f32; 3]],
+    close: &[[u8; NEIGHBORS]],
+    (a, b): (usize, usize),
+    q: [f32; 3],
+) -> (usize, usize, f32) {
+    let mut best = (distance(points[a], q), a);
+    let mut second = (distance(points[b], q), b);
+    if second.0 < best.0 {
+        (best, second) = (second, best);
+    }
+    let consider = |i: usize, best: &mut (f32, usize), second: &mut (f32, usize)| {
+        if i == best.1 || i == second.1 {
+            return;
+        }
+        let d = distance(points[i], q);
+        if d < best.0 {
+            *second = *best;
+            *best = (d, i);
+        } else if d < second.0 {
+            *second = (d, i);
+        }
+    };
+    for &i in &close[second.1] {
+        consider(usize::from(i), &mut best, &mut second);
+    }
+    let mut from = usize::MAX;
+    while from != best.1 {
+        from = best.1;
+        for &i in &close[from] {
+            consider(usize::from(i), &mut best, &mut second);
         }
     }
-    let widest = (0..3)
-        .max_by_key(|&k| high[k].saturating_sub(low[k]))
+    (best.1, second.1, best.0)
+}
+
+/// The points `ids` sorted along their widest channel, for nearest-point queries that stop
+/// once that channel alone is farther than the second best.
+struct Search {
+    axis: usize,
+    sorted: Vec<([f32; 3], usize)>,
+}
+
+impl Search {
+    fn new(points: &[[f32; 3]], ids: &[usize]) -> Search {
+        let spread = |k: usize| {
+            let (low, high) = ids.iter().fold((f32::MAX, f32::MIN), |(l, h), &i| {
+                (l.min(points[i][k]), h.max(points[i][k]))
+            });
+            high - low
+        };
+        let axis = (0..3)
+            .max_by(|&a, &b| spread(a).total_cmp(&spread(b)))
+            .unwrap_or(0);
+        let mut sorted: Vec<([f32; 3], usize)> = ids.iter().map(|&i| (points[i], i)).collect();
+        sorted.sort_unstable_by(|a, b| a.0[axis].total_cmp(&b.0[axis]));
+        Search { axis, sorted }
+    }
+
+    /// The nearest and second nearest point to `q`, and the squared distance to the
+    /// nearest. Both are the nearest when there is one point.
+    fn nearest2(&self, q: [f32; 3]) -> (usize, usize, f32) {
+        let axis = self.axis;
+        let mut best = (f32::MAX, 0);
+        let mut second = (f32::MAX, 0);
+        let start = self.sorted.partition_point(|s| s.0[axis] < q[axis]);
+        let (mut down, mut up) = (start, start);
+        loop {
+            let below = (down > 0).then(|| q[axis] - self.sorted[down - 1].0[axis]);
+            let above = self.sorted.get(up).map(|s| s.0[axis] - q[axis]);
+            let (gap, go_up) = match (below, above) {
+                (Some(b), Some(a)) => (a.min(b), a < b),
+                (Some(b), None) => (b, false),
+                (None, Some(a)) => (a, true),
+                (None, None) => break,
+            };
+            if gap * gap >= second.0 {
+                break;
+            }
+            let (p, i) = if go_up {
+                up += 1;
+                self.sorted[up - 1]
+            } else {
+                down -= 1;
+                self.sorted[down]
+            };
+            let d = distance(p, q);
+            if d < best.0 {
+                second = best;
+                best = (d, i);
+            } else if d < second.0 {
+                second = (d, i);
+            }
+        }
+        if second.0 == f32::MAX {
+            second = best;
+        }
+        (best.1, second.1, best.0)
+    }
+}
+
+/// The decoded 0-255 value of a 0-100 register value.
+fn shown(percent: u8) -> f32 {
+    f32::from(((u16::from(percent) * 255 + 50) / 100) as u8)
+}
+
+fn percent(value: f32) -> u8 {
+    (value.clamp(0.0, 255.0) * 100.0 / 255.0).round() as u8
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)
+}
+
+/// Splits the samples into at most `colors` boxes, each time the box with the largest
+/// weighted error at the weighted median of its widest channel. Returns each box's mean.
+fn median_cut(samples: &mut [Sample], colors: usize) -> Vec<[f32; 3]> {
+    let mut boxes = vec![measure(samples, 0, samples.len())];
+    while boxes.len() < colors {
+        let Some(at) = (0..boxes.len())
+            .filter(|&i| boxes[i].end - boxes[i].start > 1)
+            .max_by(|&a, &b| boxes[a].error.total_cmp(&boxes[b].error))
+        else {
+            break;
+        };
+        let ColorBox {
+            start,
+            end,
+            channel,
+            ..
+        } = boxes[at];
+        let part = &mut samples[start..end];
+        part.sort_unstable_by(|a, b| a.color[channel].total_cmp(&b.color[channel]));
+        let total: f32 = part.iter().map(|s| s.weight).sum();
+        let (mut acc, mut mid) = (0.0, start + 1);
+        for (i, s) in part[..part.len() - 1].iter().enumerate() {
+            acc += s.weight;
+            mid = start + i + 1;
+            if acc >= total / 2.0 {
+                break;
+            }
+        }
+        boxes[at] = measure(samples, start, mid);
+        boxes.push(measure(samples, mid, end));
+    }
+    boxes.iter().map(|b| b.mean).collect()
+}
+
+/// Samples `start..end`, with their mean, weighted error and widest channel.
+#[derive(Debug, Clone, Copy)]
+struct ColorBox {
+    start: usize,
+    end: usize,
+    mean: [f32; 3],
+    error: f32,
+    channel: usize,
+}
+
+fn measure(samples: &[Sample], start: usize, end: usize) -> ColorBox {
+    let (mut sum, mut square, mut weight) = ([0f64; 3], [0f64; 3], 0f64);
+    for s in &samples[start..end] {
+        let w = f64::from(s.weight);
+        weight += w;
+        for k in 0..3 {
+            let c = f64::from(s.color[k]);
+            sum[k] += w * c;
+            square[k] += w * c * c;
+        }
+    }
+    let weight = weight.max(1e-9);
+    let spread = [0, 1, 2].map(|k| square[k] - sum[k] * sum[k] / weight);
+    let channel = (0..3)
+        .max_by(|&a, &b| spread[a].total_cmp(&spread[b]))
         .unwrap_or(0);
     ColorBox {
         start,
         end,
-        shift: 16 - 8 * widest as u32,
-        range: high[widest].saturating_sub(low[widest]),
+        mean: sum.map(|s| (s / weight) as f32),
+        error: spread.iter().sum::<f64>() as f32,
+        channel,
     }
 }
 
@@ -311,6 +608,21 @@ mod tests {
         image
     }
 
+    /// A smooth image of `width` by `height` with more colors than registers.
+    fn gradient(width: u32, height: u32) -> Vec<u8> {
+        (0..width * height)
+            .flat_map(|i| {
+                let (x, y) = (i % width, i / width);
+                [
+                    (x * 255 / width) as u8,
+                    (y * 255 / height) as u8,
+                    (128 + x / 4) as u8,
+                    255,
+                ]
+            })
+            .collect()
+    }
+
     #[test]
     fn a_white_image_is_one_color_in_one_band() {
         let rgba = [255u8; 2 * 6 * 4];
@@ -379,21 +691,31 @@ mod tests {
     }
 
     #[test]
-    fn a_colorful_image_gets_256_colors() {
-        let rgba: Vec<u8> = (0..64u32 * 64)
-            .flat_map(|i| {
-                [
-                    (i % 64 * 4) as u8,
-                    (i / 64 * 4) as u8,
-                    (i * 7 % 256) as u8,
-                    255,
-                ]
+    fn a_colorful_image_gets_256_different_registers() {
+        let text = sixel(&gradient(64, 64), 64, 60, 1);
+        let palette = split(&text).0;
+        assert_eq!(palette.len(), COLORS);
+        let colors: std::collections::HashSet<&str> = palette
+            .iter()
+            .map(|e| &e[e.find(";2;").unwrap()..])
+            .collect();
+        assert_eq!(colors.len(), COLORS);
+        let mut out = Vec::new();
+        Encoder::default().encode(&gradient(64, 64), (64, 64), 1, 16, &mut out);
+        assert_eq!(split(&String::from_utf8(out).unwrap()).0.len(), 16);
+    }
+
+    #[test]
+    fn an_unchanged_frame_keeps_its_palette() {
+        let rgba = gradient(64, 48);
+        let mut encoder = Encoder::default();
+        let frames: Vec<Vec<u8>> = (0..12)
+            .map(|_| {
+                let mut out = Vec::new();
+                encoder.encode(&rgba, (64, 48), 1, 256, &mut out);
+                out
             })
             .collect();
-        let text = sixel(&rgba, 64, 64, 1);
-        assert_eq!(split(&text).0.len(), COLORS);
-        let mut out = Vec::new();
-        Encoder::default().encode(&rgba, (64, 64), 1, 16, &mut out);
-        assert_eq!(split(&String::from_utf8(out).unwrap()).0.len(), 16);
+        assert_eq!(frames[10], frames[11]);
     }
 }
