@@ -6,6 +6,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-01
+
 ### Added
 
 - tidewarp: the `shader_source` example prints the HLSL that tidewarp gives wgslift for
@@ -331,7 +333,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - Presets with pixel shaders. They fail to load with `Error::NeedsShaders` unless
   `Config::allow_shader_presets` is set.
 
-[Unreleased]: https://github.com/LargeModGames/tidewarp/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/LargeModGames/tidewarp/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/LargeModGames/tidewarp/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/LargeModGames/tidewarp/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/LargeModGames/tidewarp/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/LargeModGames/tidewarp/compare/v0.3.1...v0.4.0
