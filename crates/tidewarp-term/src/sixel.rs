@@ -274,8 +274,8 @@ impl Encoder {
             self.nearest[s.bin as usize] = u32::from(self.stamp) << 16 | (a as u32) << 8 | b as u32;
             if step {
                 let sum = &mut sums[a];
-                for k in 0..3 {
-                    sum[k] += f64::from(s.color[k] * s.weight);
+                for (total, c) in sum.iter_mut().zip(s.color) {
+                    *total += f64::from(c * s.weight);
                 }
                 sum[3] += f64::from(s.weight);
                 errors.push((d * s.weight, i as u32));
