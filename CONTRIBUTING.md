@@ -55,6 +55,8 @@ Also run any cargo command after you edit a `Cargo.toml`, so `Cargo.lock` update
 
 CI then runs clippy and the tests on Linux, Windows and macOS, runs them with the `gpu` feature on Linux, and checks that the minimum Rust version still builds with and without that feature ([`ci.yml`](.github/workflows/ci.yml)).
 
+A `v*` tag that names the workspace version publishes `tidewarp` and `tidewarp-term` to crates.io ([`release.yml`](.github/workflows/release.yml)).
+
 Add or update tests when you change behavior, and add a line under `Unreleased` in [`CHANGELOG.md`](CHANGELOG.md) for a change users notice.
 
 ## Presets and other engines
