@@ -40,6 +40,10 @@ name = "shader_corpus"
 required-features = ["gpu"]
 
 [[example]]
+name = "shader_source"
+required-features = ["gpu"]
+
+[[example]]
 name = "contact_sheet"
 required-features = ["gpu"]
 

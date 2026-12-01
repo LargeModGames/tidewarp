@@ -6,6 +6,12 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+### Added
+
+- tidewarp: the `shader_source` example prints the HLSL that tidewarp gives wgslift for
+  the warp or comp shader of a preset, as one file for the wgslift CLI or playground.
+  `--wgsl` prints the WGSL that tidewarp makes.
+
 ### Changed
 
 - tidewarp: the `gpu` feature uses wgslift 0.2. Shaders with these items now translate

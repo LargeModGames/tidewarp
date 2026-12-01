@@ -34,6 +34,15 @@ cargo run --release --features gpu --example contact_sheet -- path/to/presets sh
 cargo run --release --features gpu,textures --example contact_sheet -- path/to/presets sheet.png --textures path/to/textures
 ```
 
+When a shader preset does not translate or looks wrong, print the HLSL that tidewarp
+gives wgslift. The [wgslift](https://crates.io/crates/wgslift) CLI and its playground
+translate this file as tidewarp does:
+
+```sh
+cargo run --release --features gpu --example shader_source -- preset.milk warp > warp.hlsl
+wgslift warp.hlsl --entry shader_body --loop-limit 1024 --validate
+```
+
 ## Use it
 
 ```rust

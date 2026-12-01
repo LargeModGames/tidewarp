@@ -22,16 +22,16 @@ pub(crate) use clock::ShaderClock;
 pub(crate) use uniforms::{FrameValues, write_uniforms};
 
 /// Macros that every MilkDrop shader can use.
-const PRELUDE: &str = include_str!("prelude.hlsl");
+pub(crate) const PRELUDE: &str = include_str!("prelude.hlsl");
 
 /// The HLSL name of the entry function, which calls [`BODY`] and returns `float4(ret, 1)`.
-const ENTRY_POINT: &str = "shader_body";
+pub(crate) const ENTRY_POINT: &str = "shader_body";
 
 /// The HLSL name of the function that `shader_body { ... }` becomes.
 const BODY: &str = "_tidewarp_body";
 
 /// Loop passes per invocation, summed over all loops: the largest corpus loop makes 16, ps_3_0 capped one at 255.
-const LOOP_LIMIT: u32 = 1024;
+pub(crate) const LOOP_LIMIT: u32 = 1024;
 
 /// The two shaders of a preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +123,7 @@ impl fmt::Display for ShaderError {
 
 /// Translates the joined `warp_N=` or `comp_N=` lines of a preset to WGSL.
 pub(crate) fn translate(stage: Stage, text: &str) -> Result<Translated, ShaderError> {
-    let source = wrap(stage, until_last_brace(text))?;
+    let source = wrapped(stage, text)?;
     let options = wgslift::Options {
         entry_point: ENTRY_POINT.to_string(),
         dialect: wgslift::Dialect::d3d9_legacy(),
@@ -155,6 +155,11 @@ pub(crate) fn translate(stage: Stage, text: &str) -> Result<Translated, ShaderEr
         reflection: output.reflection,
         textures,
     })
+}
+
+/// The HLSL that wgslift translates for `text`, without the prelude and the predeclared items.
+pub(crate) fn wrapped(stage: Stage, text: &str) -> Result<String, ShaderError> {
+    wrap(stage, until_last_brace(text))
 }
 
 /// The shader up to its last `}`: MilkDrop ignores a signature after the body.
@@ -212,7 +217,7 @@ fn wrap(stage: Stage, shader: &str) -> Result<String, ShaderError> {
 
 /// The declarations MilkDrop gives every shader, as (name, HLSL text) pairs for
 /// `Options::predeclare`.
-fn predeclared() -> &'static [(String, String)] {
+pub(crate) fn predeclared() -> &'static [(String, String)] {
     static DECLS: OnceLock<Vec<(String, String)>> = OnceLock::new();
     DECLS.get_or_init(|| {
         let text = include_str!("predeclare.hlsl");
