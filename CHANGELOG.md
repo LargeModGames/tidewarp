@@ -6,6 +6,14 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+### Changed
+
+- tidewarp: the `gpu` feature uses wgslift 0.2. Shaders with these items now translate
+  correctly: shifts, `0xFFFFFFFF`, `?:` on vectors, named constants in array sizes,
+  `case` blocks in braces, sampler arrays, and a `static` value that calls a function.
+  wgslift also adds `refract`, `faceforward`, `ldexp`, `frexp`, `rcp` and `mad`, and the
+  WGSL is smaller.
+
 ## [0.4.2] - 2026-11-30
 
 ### Added
