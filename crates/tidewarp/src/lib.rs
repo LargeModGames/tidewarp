@@ -30,7 +30,7 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-mod audio;
+pub mod audio;
 mod blend;
 mod canvas;
 mod comfort;

@@ -1,4 +1,19 @@
 //! Audio analysis: the waveform, the spectrum and the bass, mid and treble levels.
+//!
+//! [`Engine`](crate::Engine) runs this analysis itself. A host that draws its own
+//! pictures can run it alone:
+//!
+//! ```
+//! use tidewarp::audio::Audio;
+//!
+//! let mut audio = Audio::default();
+//! let samples: Vec<f32> = (0..2940).map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5).collect();
+//! audio.push(&samples, 2, 44_100);
+//! audio.analyze(1.0 / 30.0);
+//! assert_eq!(audio.fft_levels().len(), tidewarp::audio::FFT_BINS);
+//! let bass = audio.levels().bass;
+//! # let _ = bass;
+//! ```
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -30,7 +45,7 @@ const MAX_RATIO: f64 = 32.0;
 const SILENCE: f64 = 1e-9;
 
 /// Log-spaced bins of the shader spectrum that `get_fft` samples.
-pub(crate) const FFT_BINS: usize = 512;
+pub const FFT_BINS: usize = 512;
 /// The frequencies at `get_fft(0)` and `get_fft(1)`, in Hz.
 pub(crate) const FFT_LOW_HZ: f64 = 20.0;
 pub(crate) const FFT_HIGH_HZ: f64 = 20_000.0;
@@ -55,19 +70,17 @@ fn fft_hz(position: f64) -> f64 {
 
 /// The spectrum levels one preset's shaders read, smoothed per bin with its `FFTAttack` and `FFTDecay`.
 #[derive(Debug, Clone)]
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
-pub(crate) struct FftSmoothing {
+pub struct FftSmoothing {
     attack: f32,
     decay: f32,
     values: Vec<f32>,
 }
 
-#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 impl FftSmoothing {
     /// Each step a bin moves `1 - attack` of the way up, or `1 - decay` of the way down, to the new
     /// level: 0 follows at once, closer to 1 is slower. Values are clamped to 0..0.99, so a bin
     /// always moves, and NaN or infinite ones take the defaults.
-    pub(crate) fn new(attack: f64, decay: f64) -> FftSmoothing {
+    pub fn new(attack: f64, decay: f64) -> FftSmoothing {
         let coefficient = |v: f64, default: f64| {
             (if v.is_finite() { v } else { default }).clamp(0.0, 0.99) as f32
         };
@@ -79,7 +92,7 @@ impl FftSmoothing {
     }
 
     /// Moves every bin towards `levels`, one simulation step.
-    pub(crate) fn update(&mut self, levels: &[f32]) {
+    pub fn update(&mut self, levels: &[f32]) {
         for (value, target) in self.values.iter_mut().zip(levels) {
             let keep = if *target > *value {
                 self.attack
@@ -90,20 +103,29 @@ impl FftSmoothing {
         }
     }
 
-    pub(crate) fn values(&self) -> &[f32] {
+    /// The smoothed levels, [`FFT_BINS`] of them.
+    pub fn values(&self) -> &[f32] {
         &self.values
     }
 }
 
-/// The levels presets read as `bass`, `mid`, `treb` and their `_att` forms.
+/// The levels presets read as `bass`, `mid`, `treb` and their `_att` forms. Each is the
+/// loudness of its band against its own average of the last seconds: 1 is normal, 0 is
+/// silence, and a hit after a quiet stretch reaches up to 32.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Levels {
-    pub(crate) bass: f64,
-    pub(crate) mid: f64,
-    pub(crate) treb: f64,
-    pub(crate) bass_att: f64,
-    pub(crate) mid_att: f64,
-    pub(crate) treb_att: f64,
+pub struct Levels {
+    /// 20 to 250 Hz.
+    pub bass: f64,
+    /// 250 Hz to 4 kHz.
+    pub mid: f64,
+    /// 4 to 16 kHz.
+    pub treb: f64,
+    /// `bass`, smoothed: it rises fast and falls slower.
+    pub bass_att: f64,
+    /// `mid`, smoothed as `bass_att`.
+    pub mid_att: f64,
+    /// `treb`, smoothed as `bass_att`.
+    pub treb_att: f64,
 }
 
 impl Default for Levels {
@@ -119,7 +141,9 @@ impl Default for Levels {
     }
 }
 
-pub(crate) struct Audio {
+/// The analysis of a stream of samples, as MilkDrop does it. Feed it with [`Audio::push`],
+/// then call [`Audio::analyze`] once for each drawn frame.
+pub struct Audio {
     left: VecDeque<f32>,
     right: VecDeque<f32>,
     rate: u32,
@@ -202,7 +226,7 @@ fn hann(len: usize) -> Vec<f32> {
 impl Audio {
     /// Adds interleaved samples. Mono input feeds both channels; extra channels are ignored.
     /// A partial frame at the end waits for the rest of its samples in the next call.
-    pub(crate) fn push(&mut self, interleaved: &[f32], channels: u8, rate: u32) {
+    pub fn push(&mut self, interleaved: &[f32], channels: u8, rate: u32) {
         if channels == 0 {
             return;
         }
@@ -253,7 +277,7 @@ impl Audio {
     }
 
     /// Recomputes the spectrum and the levels; `dt` is the time since the last call.
-    pub(crate) fn analyze(&mut self, dt: f64) {
+    pub fn analyze(&mut self, dt: f64) {
         for (i, slot) in self.input.iter_mut().enumerate() {
             let mono = 0.5 * (self.left[i] + self.right[i]);
             *slot = mono * self.window[i];
@@ -374,13 +398,13 @@ impl Audio {
         }
     }
 
-    pub(crate) fn levels(&self) -> Levels {
+    /// The band levels of the last analysis.
+    pub fn levels(&self) -> Levels {
         self.levels
     }
 
     /// The spectrum on the `get_fft` axis before smoothing, [`FFT_BINS`] levels in 0..1.
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
-    pub(crate) fn fft_levels(&self) -> &[f32] {
+    pub fn fft_levels(&self) -> &[f32] {
         &self.fft_levels
     }
 
@@ -390,7 +414,7 @@ impl Audio {
     }
 
     /// The newest `out.len()` samples of one channel (0 = left, 1 = right), oldest first.
-    pub(crate) fn waveform(&self, channel: usize, out: &mut [f32]) {
+    pub fn waveform(&self, channel: usize, out: &mut [f32]) {
         let source = if channel == 0 {
             &self.left
         } else {

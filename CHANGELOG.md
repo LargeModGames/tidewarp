@@ -6,6 +6,12 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+### Added
+
+- tidewarp: the module `audio` is public, so a host that draws its own pictures can use
+  the analysis alone. `Audio` takes samples and gives the band `Levels`, the 512 log bins
+  of `get_fft` and the waveform; `FftSmoothing` smooths the bins.
+
 ## [0.4.3] - 2026-12-01
 
 ### Added
