@@ -6,6 +6,12 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+### Fixed
+
+- tidewarp: engines that start on the GPU at the same time open their devices one after
+  the other. On some drivers, threads that created devices at the same time did not
+  return, so a host with one engine for each thread or monitor stopped at the start.
+
 ## [0.4.4] - 2026-12-04
 
 ### Added
