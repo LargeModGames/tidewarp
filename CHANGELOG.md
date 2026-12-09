@@ -6,6 +6,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-09
+
 ### Fixed
 
 - tidewarp: engines that start on the GPU at the same time open their devices one after
@@ -347,7 +349,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - Presets with pixel shaders. They fail to load with `Error::NeedsShaders` unless
   `Config::allow_shader_presets` is set.
 
-[Unreleased]: https://github.com/LargeModGames/tidewarp/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/LargeModGames/tidewarp/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/LargeModGames/tidewarp/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/LargeModGames/tidewarp/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/LargeModGames/tidewarp/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/LargeModGames/tidewarp/compare/v0.4.1...v0.4.2
