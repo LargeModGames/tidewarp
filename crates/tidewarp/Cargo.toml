@@ -33,7 +33,7 @@ gpu = ["dep:wgslift", "dep:wgpu", "dep:bytemuck", "dep:pollster"]
 textures = ["dep:image"]
 
 [dev-dependencies]
-naga = { version = "30.0.2", default-features = false, features = ["wgsl-in"] }
+naga = { version = "31.0.1", default-features = false, features = ["wgsl-in"] }
 
 [[example]]
 name = "shader_corpus"
